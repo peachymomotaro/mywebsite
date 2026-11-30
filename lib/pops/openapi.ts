@@ -1,231 +1,41 @@
 import { siteBaseUrl } from "@/lib/pops/agent-ops";
+import { workTools } from "@/lib/pops/work-api";
+import { z } from "zod";
+import { quizUploadSchema } from "@/lib/pops/quiz";
 
-const id = { type: "string" };
-const str = { type: "string" };
-const strArr = { type: "array", items: str };
-const taskPatch = {
-  type: "object",
-  additionalProperties: false,
-  required: ["expectedUpdatedAt"],
-  anyOf: [{ required: ["title"] }, { required: ["description"] }, { required: ["projectTags"] }, { required: ["workspace"] }],
-  properties: {
-    title: { type: "string", minLength: 1, maxLength: 200 },
-    description: { type: "string", maxLength: 8000 },
-    projectTags: { type: "array", maxItems: 12, items: { type: "string", maxLength: 40 }, description: "Replace all tags; use [] to clear them." },
-    workspace: { type: "string", enum: ["learn", "writing", "experiments", "work", "personal"], description: "Move a task to another workspace without changing its id, status, or history." },
-    expectedUpdatedAt: { type: "string", format: "date-time", description: "Copy task.updatedAt from getTask. If it changed, read the task again before editing." },
-  },
-};
-const source = {
-  type: "object",
-  required: ["title"],
-  properties: { title: str, url: str, author: str, kind: str, note: str },
-};
-const decision = {
-  type: "object",
-  required: ["question", "options"],
-  properties: {
-    question: str,
-    recommendation: str,
-    options: { type: "array", items: { type: "object", required: ["label"], properties: { label: str, explanation: str } } },
-    explanation: str,
-    evidence: { type: "array", items: source },
-    idempotencyKey: str,
-  },
-};
-const proposal = {
-  type: "object",
-  required: ["kind", "title", "body"],
-  properties: {
-    kind: { type: "string", enum: ["playbook_observation", "playbook_change", "pipeline_change", "new_pipeline"] },
-    pipelineSlug: str,
-    taskId: str,
-    title: str,
-    body: str,
-    rationale: str,
-    supersedes: { type: "array", items: str, description: "Exact proposal IDs this suggestion replaces. Only the same target is allowed." },
-    idempotencyKey: str,
-  },
-};
-const report = {
-  type: "object",
-  required: ["idempotencyKey", "outcome", "attempted", "accomplished"],
-  properties: {
-    idempotencyKey: { type: "string", description: "Copy exactly from the POps prompt. Replays are safe." },
-    pipeline: str,
-    pipelineVersion: { type: "integer" },
-    agentName: str,
-    outcome: { type: "string", enum: ["completed", "partial", "blocked", "failed"] },
-    attempted: str,
-    accomplished: str,
-    sources: { type: "array", items: source },
-    artefacts: {
-      type: "array",
-      items: {
-        type: "object",
-        required: ["title"],
-        properties: {
-          title: str,
-          kind: str,
-          url: str,
-          summary: str,
-          cards: {
-            type: "array",
-            items: { type: "object", required: ["id", "front", "back"], properties: { version: { type: "integer" }, id: str, deck: str, front: str, back: str } },
-          },
-        },
-      },
-    },
-    uncertainties: str,
-    blockers: str,
-    nextActions: strArr,
-    suggestedNextAction: str,
-    decisions: { type: "array", items: decision },
-    proposals: { type: "array", items: proposal },
-    pipelineReview: str,
-  },
-};
-const ok = { "200": { description: "OK" }, "201": { description: "Created" } };
-const taskIdParam = [{ name: "taskId", in: "path", required: true, schema: id }];
+const success = { "200": { description: "Success" }, "400": { description: "Invalid input" }, "403": { description: "Missing scope" }, "409": { description: "Stale revision or conflicting action" } };
+const pathId = { name: "id", in: "path", required: true, schema: { type: "string" } };
+const op = (operationId: string, schema?: object, path = false, query: string[] = []) => ({
+  operationId, responses: success,
+  parameters: [...(path ? [pathId] : []), ...query.map((name) => ({ name, in: "query", schema: { type: "string" } }))],
+  ...(schema ? { requestBody: { required: true, content: { "application/json": { schema } } } } : {}),
+});
+const nested = (tool: typeof workTools.pops_update_task | typeof workTools.pops_submit_task_outcome | typeof workTools.pops_consolidate_tasks) =>
+  (tool.inputSchema.properties as Record<string, object>).input;
 
 export function buildOpenApiDocument() {
   return {
-    openapi: "3.1.0",
-    info: {
-      title: "POps agent API",
-      version: "1.2.0",
-      description:
-        "Private API for agents working on Peter Curry's POps tasks. Requires a POps agent credential as a bearer token. Agents can change task status (with expectedUpdatedAt) but cannot edit the playbook or pipelines directly.",
-    },
-    servers: [{ url: `${siteBaseUrl()}/api/pops/v1` }],
-    components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
-    security: [{ bearer: [] }],
+    openapi: "3.1.0", info: { title: "POps", version: "2.0.0" }, servers: [{ url: siteBaseUrl() }],
+    security: [{ bearer: [] }], components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
     paths: {
-      "/tasks": {
-        get: {
-          operationId: "listTasks",
-          summary: "List tasks (active and paused by default)",
-          parameters: [
-            { name: "workspace", in: "query", schema: { type: "string", enum: ["learn", "writing", "experiments", "work", "personal"] } },
-            { name: "status", in: "query", schema: { type: "string", enum: ["active", "paused", "completed", "archived"] } },
-            { name: "tag", in: "query", schema: str },
-          ],
-          responses: ok,
-        },
-        post: {
-          operationId: "createTask",
-          summary: "Create a task (idempotent with idempotencyKey)",
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["title", "workspace"],
-                  properties: {
-                    title: str,
-                    description: str,
-                    workspace: { type: "string", enum: ["learn", "writing", "experiments", "work", "personal"] },
-                    projectTags: strArr,
-                    parentId: str,
-                    suggestedNextAction: str,
-                    recommendedPipelines: strArr,
-                    idempotencyKey: str,
-                  },
-                },
-              },
-            },
-          },
-          responses: ok,
-        },
+      "/api/pops/v2/tasks": {
+        get: op("listTasks", undefined, false, ["turn", "workspace", "projectId", "cursor"]),
+        post: op("createTask", workTools.pops_create_task.inputSchema),
       },
-      "/tasks/{taskId}": {
-        get: { operationId: "getTask", summary: "Task context: details, previous runs, decisions, notes, pipelines", parameters: taskIdParam, responses: ok },
-        patch: {
-          operationId: "updateTask",
-          summary: "Edit task title, description, tags, or workspace when Peter asks; read the current task first",
-          parameters: taskIdParam,
-          requestBody: { required: true, content: { "application/json": { schema: taskPatch } } },
-          responses: { ...ok, "409": { description: "Task changed since it was read; fetch it again before editing" } },
-        },
-      },
-      "/tasks/{taskId}/status": {
-        post: {
-          operationId: "setTaskStatus",
-          summary: "Complete, pause, archive or reopen a task; read the current task first",
-          parameters: taskIdParam,
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  additionalProperties: false,
-                  required: ["status", "expectedUpdatedAt"],
-                  properties: {
-                    status: { type: "string", enum: ["active", "paused", "completed", "archived"], description: "completed when the work is done; active reopens a task." },
-                    note: { type: "string", maxLength: 1000, description: "Why the status changed, e.g. what finished the task." },
-                    expectedUpdatedAt: { type: "string", format: "date-time", description: "Copy task.updatedAt from getTask. If it changed, read the task again first." },
-                  },
-                },
-              },
-            },
-          },
-          responses: { ...ok, "409": { description: "Task changed since it was read; fetch it again first" } },
-        },
-      },
-      "/tasks/{taskId}/prompt": {
-        get: {
-          operationId: "getTaskPrompt",
-          summary: "Status-only task brief or complete handoff with a reusable workflow",
-          parameters: [...taskIdParam, { name: "pipeline", in: "query", required: false, schema: str }],
-          responses: ok,
-        },
-      },
-      "/tasks/{taskId}/runs": {
-        post: {
-          operationId: "recordAgentRun",
-          summary: "Record the result of an agent run (idempotent)",
-          parameters: taskIdParam,
-          requestBody: { required: true, content: { "application/json": { schema: report } } },
-          responses: { ...ok, "409": { description: "idempotencyKey reused with different content" } },
-        },
-      },
-      "/tasks/{taskId}/decisions": {
-        post: {
-          operationId: "createDecision",
-          summary: "Ask Peter to make a decision",
-          parameters: taskIdParam,
-          requestBody: { required: true, content: { "application/json": { schema: decision } } },
-          responses: ok,
-        },
-      },
-      "/runs/{runId}/feedback": {
-        post: {
-          operationId: "relayRunFeedback",
-          summary: "Relay Peter's own feedback on a run",
-          parameters: [{ name: "runId", in: "path", required: true, schema: id }],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: { type: "object", required: ["useful"], properties: { useful: { type: "boolean" }, reason: str, comments: str } },
-              },
-            },
-          },
-          responses: ok,
-        },
-      },
-      "/proposals": {
-        post: {
-          operationId: "proposeChange",
-          summary: "Propose a pipeline or playbook change, or record an observation (reviewed by Peter)",
-          requestBody: { required: true, content: { "application/json": { schema: proposal } } },
-          responses: ok,
-        },
-      },
-      "/playbook": { get: { operationId: "getPlaybook", summary: "Current shared agent playbook", responses: ok } },
-      "/pipelines": { get: { operationId: "listPipelines", summary: "Pipeline templates with current instructions", responses: ok } },
+      "/api/pops/v2/tasks/{id}": { get: op("getTask", undefined, true), patch: op("updateTask", nested(workTools.pops_update_task), true) },
+      "/api/pops/v2/tasks/{id}/outcome": { post: op("submitTaskOutcome", nested(workTools.pops_submit_task_outcome), true) },
+      "/api/pops/v2/tasks/{id}/consolidate": { post: op("consolidateTasks", nested(workTools.pops_consolidate_tasks), true) },
+      "/api/pops/v2/tasks/{id}/claim": { post: op("claimTask", z.toJSONSchema(z.strictObject({ revision: z.number().int().nonnegative() })), true) },
+      "/api/pops/v2/tasks/{id}/prompt": { get: op("getTaskPrompt", undefined, true, ["pipeline"]) },
+      "/api/pops/v2/projects": { get: op("listProjects") },
+      "/api/pops/v2/ideas": { get: op("listIdeas", undefined, false, ["source", "projectId"]) },
+      "/api/pops/v2/ideas/mine": { post: op("captureMyIdea", workTools.pops_capture_my_idea.inputSchema) },
+      "/api/pops/v2/ideas/agent": { post: op("createAgentIdea", workTools.pops_create_agent_idea.inputSchema) },
+      "/api/pops/v2/ideas/{id}": { delete: op("deleteAgentIdea", undefined, true) },
+      "/api/pops/v2/pipelines": { get: op("listPipelines") },
+      "/api/pops/v2/playbook": { get: op("getPlaybook") },
+      "/api/pops/v1/quiz/papers": { post: op("uploadQuizPapers", z.toJSONSchema(quizUploadSchema, { io: "input" })) },
+      "/api/pops/v1/quiz/marks": { get: op("listQuizMarks", undefined, false, ["since", "limit"]) },
     },
   };
 }

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { WORKSPACES } from "@/lib/pops/constants";
 import { DeletePipelineControl } from "@/components/pops/DeletePipelineControl";
-import { getPipelineStats, isSystemPipeline, listPipelines, listProposals } from "@/lib/pops/library";
+import { isSystemPipeline, listPipelines, listProposals } from "@/lib/pops/library";
 import { groupPipelineSuggestions } from "@/lib/pops/proposal-groups";
 
 export const metadata = { title: "Pipelines" };
@@ -9,7 +9,7 @@ export const metadata = { title: "Pipelines" };
 export default async function PipelinesPage({ searchParams }: { searchParams: Promise<{ archived?: string; deleted?: string }> }) {
   const { archived, deleted } = await searchParams;
   const showArchived = archived === "1";
-  const [all, stats, proposals] = await Promise.all([listPipelines({ includeArchived: true }), getPipelineStats(), listProposals("pending")]);
+  const [all, proposals] = await Promise.all([listPipelines({ includeArchived: true }), listProposals("pending")]);
   const pipelines = all.filter((p) => p.archived === showArchived);
   const archivedCount = all.filter((p) => p.archived).length;
   const pipelineProposals = proposals.filter((p) => p.kind === "pipeline_change" || p.kind === "new_pipeline");
@@ -70,7 +70,6 @@ export default async function PipelinesPage({ searchParams }: { searchParams: Pr
 
       <ul className="pops-list" style={{ borderTop: "var(--pops-rule)" }}>
         {pipelines.map((p) => {
-          const s = stats.get(p.slug);
           return (
             <li key={p.slug}>
               <div className="pops-row">
@@ -80,7 +79,6 @@ export default async function PipelinesPage({ searchParams }: { searchParams: Pr
               </div>
               <div className="pops-sub">
                 {p.summary}
-                {s ? ` Used ${s.runs} ${s.runs === 1 ? "time" : "times"}${s.useful + s.notUseful ? `, ${s.useful} marked useful` : ""}.` : ""}
               </div>
             </li>
           );

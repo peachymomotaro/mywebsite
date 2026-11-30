@@ -451,8 +451,60 @@ model PopsOAuthToken {
   refreshHash    String   @unique
   expiresAt      DateTime
   rotatedAt      DateTime?
+  scopes         String[] @default([])
 
   @@index([grantId])
+}
+
+enum PopsTurn {
+  agent
+  human
+}
+
+enum PopsIdeaSource {
+  owner
+  agent
+}
+
+model PopsProject {
+  id           String        @id @default(cuid())
+  workspace    PopsWorkspace
+  name         String
+  nameKey      String
+  description  String        @default("")
+  repositories String[]      @default([])
+  tasks        PopsTask[]
+  ideas        PopsIdea[]
+
+  @@unique([workspace, nameKey])
+}
+
+model PopsIdea {
+  id         String        @id @default(cuid())
+  title      String
+  titleKey   String
+  notes      String        @default("")
+  source     PopsIdeaSource
+  projectId  String?
+  project    PopsProject?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@unique([source, titleKey])
+  @@index([projectId])
+}
+
+model PopsPreferences {
+  id             Int @id
+  agentIdeas     Boolean @default(false)
+  autoGitHub     Boolean @default(false)
+}
+
+model PopsMutationReceipt {
+  key       String   @id
+  digest    String
+  result    Json
+  expiresAt DateTime
+
+  @@index([expiresAt])
 }
 
 model PopsTask {
@@ -479,6 +531,25 @@ model PopsTask {
   archivedAt            DateTime?
   deletedAt             DateTime?
 
+  // A null turn identifies pre-v2 content pending reconciliation.
+  turn                  PopsTurn?
+  revision              Int            @default(0)
+  objectiveKey          String?
+  completionCondition   String?
+  nextAction            String?
+  question              Json?
+  answers               Json           @default("[]")
+  evidence              Json           @default("[]")
+  deliverables          Json           @default("[]")
+  summary               String         @default("")
+  projectId             String?
+  project               PopsProject?   @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  autoPrUrl             String?
+  leaseKey              String?
+  leaseUntil            DateTime?
+  autoAttempts          Int            @default(0)
+  retryAfter            DateTime?
+
   history   PopsHistoryEntry[]
   runs      PopsAgentRun[]
   decisions PopsDecision[]
@@ -486,6 +557,8 @@ model PopsTask {
   linksTo   PopsTaskLink[]     @relation("PopsLinkTo")
   proposals PopsProposal[]
 
+  @@index([turn, projectId])
+  @@index([turn, retryAfter])
   @@index([workspace, status])
   @@index([status, lastHumanEngagementAt])
   @@index([parentId])
@@ -627,7 +700,7 @@ model PopsProposal {
   pipelineId   String?
   pipeline     PopsPipeline?      @relation(fields: [pipelineId], references: [id], onDelete: SetNull)
   taskId       String?
-  task         PopsTask?          @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  task         PopsTask?          @relation(fields: [taskId], references: [id], onDelete: Cascade)
   runId        String?
   title        String
   body         String
