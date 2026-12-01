@@ -52,7 +52,7 @@ export default async function WorkPage({ params }: { params: Promise<{ id: strin
       <h2>Run agent</h2>
       <WorkForm action={workAction.bind(null, { ...command, action: "run" })} label={task.claimed ? "Execution claimed" : "Prepare task prompt"} disabled={task.claimed}>
         <label>Pipeline
-          <select name="pipeline">
+          <select name="pipeline" defaultValue={task.preferredPipeline ?? ""}>
             <option value="">Use the task’s next action</option>
             {pipelines.map((pipeline) => <option value={pipeline.slug} key={pipeline.slug}>{pipeline.name}</option>)}
           </select>

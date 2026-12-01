@@ -40,14 +40,16 @@ export const ankiCardSchema = z.object({
 export type AnkiCard = z.infer<typeof ankiCardSchema>;
 
 export const proposalSchema = z.object({
-  kind: z.enum(["playbook_observation", "playbook_change", "pipeline_change", "new_pipeline"]),
+  kind: z.enum(["playbook_observation", "playbook_change", "pipeline_change", "new_pipeline", "shared_standard"]),
   pipelineSlug: text(60).optional(),
+  pipelineSlugs: z.array(required(60)).max(20).optional(),
   taskId: z.string().trim().max(40).optional(),
   title: required(200),
   body: required(12000),
   rationale: text(2000).default(""),
   // Explicit references; agents cannot remove unrelated suggestions.
   supersedes: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
+  supersedesRevisions: z.record(z.string().min(1).max(100), z.number().int().positive()).optional(),
   idempotencyKey: idempotencyKeySchema.optional(),
 });
 export type ProposalInput = z.input<typeof proposalSchema>;

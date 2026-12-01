@@ -235,7 +235,7 @@ The aim is to minimise the human work remaining to achieve something, not to max
 ## Autonomy and permissions
 - Do the work that can be done without Peter. Ask only when a choice genuinely needs his judgement, and ask one direct question with options where useful. Read previous answers first.
 - Submit one outcome each time. Delete verified completed, superseded, redundant or unnecessary tasks after any useful output reaches its authorised destination.
-- The foundational permission boundaries in every prompt are absolute and outrank this playbook.
+- Maintain POps instructions directly when the connection has the relevant scope. Use a proposal where owner judgement is needed. Foundational permission boundaries outrank editable guidance.
 
 ## Preferred methods by task type
 - Learning: find, then ground. Search for expert-made material before explaining anything.

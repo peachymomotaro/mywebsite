@@ -5,7 +5,8 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createAgentCredential, revokeAgentCredential } from "@/lib/pops/agent-auth";
 import { isWorkspace } from "@/lib/pops/constants";
-import { createPipeline, deletePipeline, reviewProposal, savePipelineVersion, savePlaybookVersion, setPipelineArchived } from "@/lib/pops/library";
+import { createPipeline, deletePipeline, reviewProposal, restorePipelineVersion, savePipelineVersion, savePlaybookVersion, setPipelineArchived } from "@/lib/pops/library";
+import { moduleRefsSchema } from "@/lib/pops/maintenance-schema";
 import { requireOwner } from "@/lib/pops/session";
 import { formatZodError } from "@/lib/pops/validation";
 import { ZodError } from "zod";
@@ -32,6 +33,14 @@ function workspaceOrNull(value: string): PopsWorkspace | null {
   return isWorkspace(value) ? value : null;
 }
 
+function formModules(form: FormData) {
+  if (!form.has("modules")) return undefined;
+  return moduleRefsSchema.parse(str(form, "modules").split(/[,\s]+/).filter(Boolean).map((value) => {
+    const [slug, version, extra] = value.split("@");
+    return { slug, version: extra ? 0 : Number(version) };
+  }));
+}
+
 export async function savePipelineAction(formData: FormData) {
   await requireOwner();
   const slug = str(formData, "slug");
@@ -43,9 +52,13 @@ export async function savePipelineAction(formData: FormData) {
       workspace: workspaceOrNull(str(formData, "workspace")),
       instructions: String(formData.get("instructions") ?? ""),
       expectedEvidence: String(formData.get("expectedEvidence") ?? ""),
+      modules: formModules(formData),
       changeNote: str(formData, "changeNote"),
       proposalId: str(formData, "proposalId") || undefined,
       baseVersion: str(formData, "baseVersion") ? Number(str(formData, "baseVersion")) : undefined,
+      proposalRevisions: Object.fromEntries([...formData.entries()]
+        .filter(([key]) => key.startsWith("proposalRevision:"))
+        .map(([key, value]) => [key.slice("proposalRevision:".length), Number(value)])),
       includedProposalIds: [...formData.entries()]
         .filter(([key, value]) => key.startsWith("proposalResolution:") && value === "include")
         .map(([key]) => key.slice("proposalResolution:".length)),
@@ -71,8 +84,10 @@ export async function createPipelineAction(formData: FormData) {
       workspace: workspaceOrNull(str(formData, "workspace")),
       instructions: String(formData.get("instructions") ?? ""),
       expectedEvidence: String(formData.get("expectedEvidence") ?? ""),
+      modules: formModules(formData),
       changeNote: str(formData, "changeNote"),
       proposalId: str(formData, "proposalId") || undefined,
+      proposalRevision: str(formData, "proposalRevision") ? Number(str(formData, "proposalRevision")) : undefined,
     });
   } catch (error) {
     const proposalId = str(formData, "proposalId");
@@ -85,9 +100,30 @@ export async function createPipelineAction(formData: FormData) {
 export async function archivePipelineAction(formData: FormData) {
   await requireOwner();
   const slug = str(formData, "slug");
-  await setPipelineArchived(slug, str(formData, "archived") === "true");
+  try {
+    await setPipelineArchived(slug, str(formData, "archived") === "true", {
+      baseVersion: Number(str(formData, "baseVersion")),
+      reason: str(formData, "reason") || undefined,
+      replacement: str(formData, "replacement") || undefined,
+    });
+  } catch (error) {
+    withError(`/pops/pipelines/${slug}`, error);
+  }
   refresh("/pops/pipelines", `/pops/pipelines/${slug}`);
   redirect(`/pops/pipelines/${slug}`);
+}
+
+export async function restorePipelineAction(formData: FormData) {
+  await requireOwner();
+  const slug = str(formData, "slug");
+  const path = `/pops/pipelines/${slug}`;
+  try {
+    await restorePipelineVersion(slug, Number(str(formData, "baseVersion")), Number(str(formData, "restoreVersion")), str(formData, "reason"));
+  } catch (error) {
+    withError(path, error);
+  }
+  refresh(path);
+  redirect(path);
 }
 
 export type DeletePipelineState = { status: "idle" | "error"; message: string };
@@ -109,9 +145,11 @@ export async function savePlaybookAction(formData: FormData) {
   try {
     await savePlaybookVersion({
       content: String(formData.get("content") ?? ""),
+      restoreVersion: str(formData, "restoreVersion") ? Number(str(formData, "restoreVersion")) : undefined,
       changeNote: str(formData, "changeNote"),
       baseVersion: Number(str(formData, "baseVersion")),
       proposalId: str(formData, "proposalId") || undefined,
+      proposalRevision: str(formData, "proposalRevision") ? Number(str(formData, "proposalRevision")) : undefined,
     });
   } catch (error) {
     withError("/pops/playbook?edit=1", error);
@@ -123,12 +161,17 @@ export async function savePlaybookAction(formData: FormData) {
 export async function reviewProposalAction(formData: FormData) {
   await requireOwner();
   const decision = str(formData, "decision");
-  await reviewProposal(
-    str(formData, "proposalId"),
-    decision === "accept" ? "accepted" : "rejected",
-    str(formData, "reviewNote") || (decision === "accept" ? "Noted" : "Rejected"),
-  );
   const back = str(formData, "back") || "/pops/playbook";
+  try {
+    await reviewProposal(
+      str(formData, "proposalId"),
+      decision === "accept" ? "accepted" : "rejected",
+      str(formData, "reviewNote") || (decision === "accept" ? "Noted" : "Rejected"),
+      new Date(), str(formData, "proposalRevision") ? Number(str(formData, "proposalRevision")) : undefined,
+    );
+  } catch (error) {
+    withError(back, error);
+  }
   refresh(back);
   redirect(back);
 }

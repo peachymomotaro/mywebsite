@@ -11,7 +11,6 @@ import {
 export type WorkActor = { kind: "owner" | "agent" | "worker"; id: string };
 export const owner: WorkActor = { kind: "owner", id: "owner" };
 export type WorkTx = Prisma.TransactionClient;
-type Receipt = { taskId: string; revision?: number; action: string; destinationId?: string };
 type Answer = { question: string; answer: string };
 const DAY = 86_400_000;
 const LEASE_MS = 30 * 60_000;
@@ -26,7 +25,7 @@ export async function workTransaction<T>(fn: (tx: WorkTx) => Promise<T>) {
   });
 }
 
-export async function workMutation(actor: WorkActor, operation: string, key: string, payload: unknown, fn: (tx: WorkTx) => Promise<Receipt>) {
+export async function workMutation<Result extends Prisma.InputJsonObject>(actor: WorkActor, operation: string, key: string, payload: unknown, fn: (tx: WorkTx) => Promise<Result>) {
   const now = new Date();
   const receiptKey = hashContent([actor.kind, actor.id, key]);
   const digest = hashContent({ operation, payload });
@@ -35,7 +34,7 @@ export async function workMutation(actor: WorkActor, operation: string, key: str
     const previous = await tx.popsMutationReceipt.findUnique({ where: { key: receiptKey } });
     if (previous) {
       if (previous.digest !== digest) throw new PopsConflictError("This submission key has already been used.");
-      return { ...(previous.result as Receipt), duplicate: true };
+      return { ...(previous.result as Result), duplicate: true };
     }
     const result = await fn(tx);
     await tx.popsMutationReceipt.create({ data: { key: receiptKey, digest, result, expiresAt: new Date(now.getTime() + 7 * DAY) } });
@@ -278,8 +277,8 @@ export function workCard(task: Pick<PopsTask, keyof typeof workListColumns>) {
 }
 
 export function publicWork(task: PopsTask) {
-  const { description, completionCondition, answers, deliverables } = task;
-  return { ...workCard(task), description, completionCondition, answers, deliverables };
+  const { description, completionCondition, answers, deliverables, recommendedPipelines } = task;
+  return { ...workCard(task), description, completionCondition, answers, deliverables, preferredPipeline: recommendedPipelines[0] ?? null };
 }
 
 export async function listWork(raw: unknown = {}) {
@@ -318,7 +317,7 @@ export async function getWork(id: string) {
   } : null };
 }
 
-export async function claimWork(id: string, revision: number, actor: WorkActor, now = new Date()) {
+export async function claimWork(id: string, revision: number, actor: WorkActor, now = new Date(), pipeline?: string) {
   return workTransaction(async (tx) => {
     const task = await readWorkForMutation(tx, id, revision);
     if (task.turn !== "agent" || (task.leaseUntil && task.leaseUntil > now)) {
@@ -328,10 +327,14 @@ export async function claimWork(id: string, revision: number, actor: WorkActor, 
         !(await tx.popsPreferences.findUnique({ where: { id: 1 } }))?.autoGitHub)) {
       throw new PopsConflictError("This task is not eligible for automatic execution.");
     }
+    if (pipeline && !await tx.popsPipeline.findUnique({ where: { slug: pipeline, archived: false, deletedAt: null } })) {
+      throw new PopsNotFoundError("Active pipeline");
+    }
     const leaseKey = randomUUID();
     const leaseUntil = new Date(now.getTime() + (actor.kind === "worker" ? 90_000 : LEASE_MS));
     const changed = await tx.popsTask.update({ where: { id }, data: {
       revision: { increment: 1 }, leaseKey, leaseUntil,
+      ...(pipeline ? { recommendedPipelines: [...new Set([pipeline, ...task.recommendedPipelines])] } : {}),
       ...(actor.kind === "worker" ? { autoAttempts: { increment: 1 } } : {}),
     } });
     return { task: publicWork(changed), leaseKey, leaseUntil, attempt: changed.autoAttempts };

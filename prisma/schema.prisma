@@ -376,6 +376,7 @@ enum PopsProposalKind {
   playbook_change
   pipeline_change
   new_pipeline
+  shared_standard
 }
 
 enum PopsProposalStatus {
@@ -383,6 +384,7 @@ enum PopsProposalStatus {
   accepted
   rejected
   superseded
+  withdrawn
 }
 
 model PopsSession {
@@ -676,6 +678,10 @@ model PopsPipelineVersion {
   version      Int
   instructions String
   expectedEvidence String   @default("")
+  moduleRefs       Json     @default("[]")
+  snapshot         Json?
+  credentialId     String?
+  actorLabel       String?
   changeNote   String       @default("")
   author       PopsActor    @default(human)
   createdAt    DateTime     @default(now())
@@ -690,7 +696,30 @@ model PopsPlaybookVersion {
   changeNote String    @default("")
   author     PopsActor @default(human)
   proposalId String?
+  credentialId String?
+  actorLabel String?
   createdAt  DateTime  @default(now())
+}
+
+model PopsInstructionModule {
+  slug           String @id
+  currentVersion Int    @default(1)
+  versions PopsInstructionModuleVersion[]
+}
+
+model PopsInstructionModuleVersion {
+  moduleSlug   String
+  module       PopsInstructionModule @relation(fields: [moduleSlug], references: [slug], onDelete: Restrict)
+  version      Int
+  title        String
+  content      String
+  changeNote   String
+  author       PopsActor
+  credentialId String?
+  actorLabel   String?
+  createdAt    DateTime @default(now())
+
+  @@id([moduleSlug, version])
 }
 
 model PopsProposal {
@@ -708,12 +737,30 @@ model PopsProposal {
   reviewNote   String             @default("")
   supersededById String?
   baseVersion  Int?
+  revision     Int @default(1)
+  affectedPipelineIds String[] @default([])
+  revisions    PopsProposalRevision[]
   dedupeKey    String?            @unique
   createdAt    DateTime           @default(now())
   reviewedAt   DateTime?
 
   @@index([status, kind])
   @@index([supersededById])
+}
+
+model PopsProposalRevision {
+  proposalId   String
+  proposal     PopsProposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  revision     Int
+  action       String
+  snapshot     Json
+  reason       String
+  author       PopsActor?
+  credentialId String?
+  actorLabel   String?
+  createdAt    DateTime @default(now())
+
+  @@id([proposalId, revision])
 }
 
 // ---------------------------------------------------------------------------

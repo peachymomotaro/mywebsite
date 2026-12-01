@@ -14,6 +14,10 @@ Automatic work is off by default. In an authorised deployment, set Vercel’s `C
 
 **Maintenance** prepares an explicitly requested, one-time prompt. A connected agent uses normal POps operations to resolve tasks and remove old agent ideas. Maintenance can also turn verified pre-v2 records into projects or ideas. Reclassification keeps useful content in its destination and removes the legacy task. Idea conversions require the scope for their destination collection. The run and its summary live in the external conversation.
 
+## Maintain the library
+
+Trusted agents can manage recommendations and versioned instructions through separate standing scopes. See [the MCP maintenance guide](POPS-MCP-MAINTENANCE.md) for grants, shared standards, rollback and the ChatGPT verification procedure.
+
 ## Learning tools
 
 Quiz Trainer continues to upload papers at `/api/pops/v1/quiz/papers` and read marks at `/api/pops/v1/quiz/marks` with `quiz:write` and `quiz:read`. The quiz screen keeps its existing marks and shortcuts.
