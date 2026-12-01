@@ -295,3 +295,21 @@
   .pops-quiz-key { display: none; }
   .pops-quiz-question { font-size: 1.12rem; }
 }
+
+.pops-work-group { margin-top: 28px; }
+.pops-work-group > h2 { margin-top: 0; }
+.pops-work-list { list-style: none; margin: 0; padding: 0; }
+.pops-work-list > li { padding: 16px 0; border-top: var(--pops-rule); }
+.pops-work-list > li:last-child { border-bottom: var(--pops-rule); }
+.pops-work-objective { display: inline-block; font-size: .9rem; margin-bottom: 5px; }
+.pops-work-question h3 { font-size: 1.16rem; }
+.pops-work-evidence { margin: 6px 0 10px; padding-left: 20px; }
+.pops-work-buttons, .pops-work-controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; }
+.pops-work-buttons .pops-work-form { margin: 0; }
+.pops-work-controls > details[open] { flex-basis: 100%; }
+.pops-work-form { margin: 8px 0; }
+.pops-work-form label :is(input:not([type="checkbox"]), select, textarea) { display: block; width: min(100%, 38rem); }
+.pops-work-form > button { margin-top: 4px; }
+.pops-work-prompt pre, .pops-legacy-evidence { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pops-work-add { margin-bottom: 24px; }
+.pops :is(a, button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

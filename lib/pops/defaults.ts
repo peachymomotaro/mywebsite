@@ -44,7 +44,7 @@ Cards — match Peter's existing detailed style:
 - Card ids: lowercase-hyphenated topic plus a date stamp YYYYMMDD, 8–80 characters, e.g. "energy-based-model-partition-function-20261106".
 - Deck: "${ANKI_DEFAULT_DECK}" unless the task says otherwise.
 
-Put the cards in the report as an artefact of kind "anki_cards". Each card uses the Quiz Trainer inbox format: {"version":1,"id","deck","front","back"}.
+Put the cards in the outcome as a deliverable of kind "anki" while they await delivery. Each card uses the Quiz Trainer inbox format: {"version":1,"id","deck","front","back"}.
 If you have a GitHub connector and Peter explicitly confirms in this conversation, you may create one file per card at ${ANKI_INBOX_PATH}/<id>.json in ${ANKI_INBOX_REPO} on main. Never overwrite existing files.`,
     expectedEvidence: "The chapter citation with link; three cards in the anki_cards artefact; for each card, which section supports it.",
   },
@@ -175,7 +175,7 @@ Never purchase, reserve, sign up, or start any paid resource.`,
     name: "Implement a planned software change",
     workspace: "work",
     summary: "Turn the completed plan and recorded decisions into a tested draft-only implementation.",
-    instructions: "You are the coding agent implementing a planned software change. First read the previous agent's plan, all decisions and linked repository evidence in this task. Do not ask Peter to repeat information already recorded.\n\n- Inspect the current repository, code, existing PRs and tests before editing. Reconcile the plan with changes made since the plan was written; do not duplicate existing work.\n- Implement the smallest complete change consistent with the recorded decisions. Add or adjust focused tests, run the checks available to you, and document any unrun checks.\n- The plan may call for research-only work. Preserve its exact safety constraints and separation from production. Do not silently broaden scope.\n- You may write a feature branch and open one DRAFT PR only if Peter explicitly authorised implementation in the current conversation. Otherwise prepare a patch or implementation-ready handoff without a remote write.\n- Never merge, deploy, change production, push to shared branches, spend money or contact other people. If a permission, missing credential or major decision blocks the work, stop at that boundary and report it.\n- Report the draft PR link or patch, changed files, tests and results, risks, blockers and the single next step. Use this pipeline slug when recording the POps run so a review is suggested next.",
+    instructions: "You are the coding agent implementing a planned software change. First read the previous agent's plan, all decisions and linked repository evidence in this task. Do not ask Peter to repeat information already recorded.\n\n- Inspect the current repository, code, existing PRs and tests before editing. Reconcile the plan with changes made since the plan was written; do not duplicate existing work.\n- Implement the smallest complete change consistent with the recorded decisions. Add or adjust focused tests, run the checks available to you, and document any unrun checks.\n- The plan may call for research-only work. Preserve its exact safety constraints and separation from production. Do not silently broaden scope.\n- You may write a feature branch and open one DRAFT PR only if Peter explicitly authorised implementation in the current conversation. Otherwise prepare a patch or implementation-ready handoff without a remote write.\n- Never merge, deploy, change production, push to shared branches, spend money or contact other people. If a permission, missing credential or major decision blocks the work, stop at that boundary and report it.\n- Report the draft PR link or patch, changed files, tests and results, risks, blockers and the single next step. Choose a concrete review action or ask the owner for the decision needed next.",
     expectedEvidence: "Draft PR or patch link, changed files, executed tests and results, remaining risks, blockers, and a concrete next action.",
   },
   {
@@ -183,7 +183,7 @@ Never purchase, reserve, sign up, or start any paid resource.`,
     name: "Review a software implementation",
     workspace: "work",
     summary: "Check a draft PR against the plan, decisions, tests and safety boundaries.",
-    instructions: "Review the implementation produced by the preceding software-change run. Read its linked PR/diff and the earlier plan and decisions before reaching a conclusion.\n\n- Verify the changes match the authorised scope and do not breach any production, deployment, security or data boundaries.\n- Inspect code and tests for correctness, regressions, security, data loss, migrations and rollback behaviour. Run read-only checks when available; state which checks actually ran.\n- Distinguish blocking defects from follow-ups. Report specific file/line evidence, and recommend the smallest fixes or additional tests.\n- Do not merge, deploy, change production or push to a shared branch. Only propose code edits or a new draft PR with explicit authorisation.\n- Conclude with a clear verdict: ready for Peter's decision, needs fixes, or blocked. Record the decision Peter needs next; do not mark the task complete.",
+    instructions: "Review the implementation produced by the preceding software-change run. Read its linked PR/diff and the earlier plan and decisions before reaching a conclusion.\n\n- Verify the changes match the authorised scope and do not breach any production, deployment, security or data boundaries.\n- Inspect code and tests for correctness, regressions, security, data loss, migrations and rollback behaviour. Run read-only checks when available; state which checks actually ran.\n- Distinguish blocking defects from follow-ups. Report specific file/line evidence, and recommend the smallest fixes or additional tests.\n- Do not merge, deploy, change production or push to a shared branch. Only propose code edits or a new draft PR with explicit authorisation.\n- Conclude with a clear verdict: ready for Peter's decision, needs fixes, or blocked. Ask the decision Peter needs next, or delete the task when its completion is verified.",
     expectedEvidence: "Review verdict, PR/diff links, test evidence, blocking issues, and recommended decision or next change.",
   },
   {
@@ -197,7 +197,7 @@ Never purchase, reserve, sign up, or start any paid resource.`,
 - Give two to four options with consequences and evidence.
 - Recommend one only where the evidence justifies it.
 - If a message is needed, draft it in Peter's plain style. Never send it.
-Record the core choice as a decision in the report.`,
+Ask one actionable question as the outcome.`,
     expectedEvidence: "A decision with options and evidence; any draft message as an artefact.",
   },
   {
@@ -233,7 +233,8 @@ The aim is to minimise the human work remaining to achieve something, not to max
 - Use British English.
 
 ## Autonomy and permissions
-- Do the work that can be done without Peter. Ask only when a choice genuinely needs his judgement, and ask as a decision with options.
+- Do the work that can be done without Peter. Ask only when a choice genuinely needs his judgement, and ask one direct question with options where useful. Read previous answers first.
+- Submit one outcome each time. Delete verified completed, superseded, redundant or unnecessary tasks after any useful output reaches its authorised destination.
 - The foundational permission boundaries in every prompt are absolute and outrank this playbook.
 
 ## Preferred methods by task type

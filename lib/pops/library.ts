@@ -1,7 +1,7 @@
-import type { PopsActor, PopsPipeline, PopsTask, PopsWorkspace } from "@prisma/client";
+import type { PopsActor, PopsWorkspace } from "@prisma/client";
 import { getPopsDb } from "@/lib/pops/db";
 import { DEFAULT_PIPELINES, DEFAULT_PLAYBOOK } from "@/lib/pops/defaults";
-import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/tasks";
+import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/errors";
 import { proposalSchema, type ProposalInput } from "@/lib/pops/validation";
 
 /**
@@ -57,25 +57,6 @@ export async function ensurePopsDefaults() {
   }
 }
 
-export type PipelineStats = { runs: number; useful: number; notUseful: number };
-
-export async function getPipelineStats() {
-  const db = getPopsDb();
-  const runs = await db.popsAgentRun.findMany({
-    where: { pipelineSlug: { not: null } },
-    select: { pipelineSlug: true, feedback: { select: { useful: true } } },
-  });
-  const stats = new Map<string, PipelineStats>();
-  for (const run of runs) {
-    const entry = stats.get(run.pipelineSlug!) ?? { runs: 0, useful: 0, notUseful: 0 };
-    entry.runs += 1;
-    if (run.feedback?.useful === true) entry.useful += 1;
-    if (run.feedback?.useful === false) entry.notUseful += 1;
-    stats.set(run.pipelineSlug!, entry);
-  }
-  return stats;
-}
-
 export async function listPipelines(options: { includeArchived?: boolean } = {}) {
   await ensurePopsDefaults();
   return getPopsDb().popsPipeline.findMany({
@@ -84,43 +65,13 @@ export async function listPipelines(options: { includeArchived?: boolean } = {})
   });
 }
 
-/**
- * Orders pipelines for a task: explicitly recommended first, then the task's
- * workspace, then general templates. Within a group, feedback breaks ties so
- * pipelines that proved useful rise and unhelpful ones sink.
- */
-export function rankPipelinesForTask(
-  task: Pick<PopsTask, "workspace" | "recommendedPipelines">,
-  pipelines: PopsPipeline[],
-  stats: Map<string, PipelineStats>,
-) {
-  const score = (slug: string) => {
-    const s = stats.get(slug);
-    return s ? s.useful - s.notUseful : 0;
-  };
-  const group = (pipeline: PopsPipeline) => {
-    const recommended = task.recommendedPipelines.indexOf(pipeline.slug);
-    if (recommended >= 0) return recommended;
-    if (pipeline.workspace === task.workspace) return 100;
-    if (pipeline.workspace === null) return 200;
-    return 300;
-  };
-  const ranked = pipelines
-    .filter((pipeline) => !pipeline.archived)
-    .sort((a, b) => group(a) - group(b) || score(b.slug) - score(a.slug) || a.name.localeCompare(b.name));
-  return {
-    recommended: ranked.filter((pipeline) => group(pipeline) < 200),
-    other: ranked.filter((pipeline) => group(pipeline) >= 200),
-  };
-}
-
 export async function getPipeline(slug: string) {
   await ensurePopsDefaults();
   return getPopsDb().popsPipeline.findUnique({
     where: { slug, deletedAt: null },
     include: {
       versions: { orderBy: { version: "desc" } },
-      proposals: { where: { status: "pending" }, orderBy: { createdAt: "asc" } },
+      proposals: { where: { status: "pending", taskId: null, runId: null }, orderBy: { createdAt: "asc" } },
     },
   });
 }
@@ -443,7 +394,7 @@ export async function createProposal(input: ProposalInput, now = new Date()) {
 
 export async function listProposals(status: "pending" | "accepted" | "rejected" = "pending") {
   return getPopsDb().popsProposal.findMany({
-    where: { status, OR: [{ pipelineId: null }, { pipeline: { deletedAt: null } }] },
+    where: { status, taskId: null, runId: null, OR: [{ pipelineId: null }, { pipeline: { deletedAt: null } }] },
     orderBy: { createdAt: status === "pending" ? "asc" : "desc" },
     take: 100,
     include: { pipeline: { select: { slug: true, name: true } }, task: { select: { id: true, title: true } } },

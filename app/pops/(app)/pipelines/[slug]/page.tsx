@@ -5,7 +5,7 @@ import { PipelineFields } from "@/components/pops/PipelineFields";
 import { DeletePipelineControl } from "@/components/pops/DeletePipelineControl";
 import { WORKSPACES } from "@/lib/pops/constants";
 import { formatDateTime } from "@/lib/pops/format";
-import { getPipeline, getPipelineStats, getProposal, isSystemPipeline, listSupersededPipelineProposals } from "@/lib/pops/library";
+import { getPipeline, getProposal, isSystemPipeline, listSupersededPipelineProposals } from "@/lib/pops/library";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -28,7 +28,6 @@ export default async function PipelinePage({
   const proposal = proposalId ? await getProposal(proposalId) : null;
   const applying = proposal && proposal.status === "pending" && proposal.pipelineId === pipeline.id ? proposal : null;
   const editing = edit === "1" || Boolean(applying);
-  const stats = (await getPipelineStats()).get(slug);
   const back = `/pops/pipelines/${slug}`;
 
   return (
@@ -43,7 +42,6 @@ export default async function PipelinePage({
         <br />
         <span className="pops-small">
           For {pipeline.workspace ? WORKSPACES[pipeline.workspace].label : "any workspace"}, version {pipeline.currentVersion}.
-          {stats ? ` Used ${stats.runs} ${stats.runs === 1 ? "time" : "times"}, ${stats.useful} marked useful, ${stats.notUseful} not.` : ""}
           {pipeline.archived ? " Archived." : ""}
         </span>
       </p>
