@@ -6,7 +6,7 @@ import { z } from "zod";
 import { describeError } from "@/lib/pops/agent-ops";
 import { getPipelineVersion } from "@/lib/pops/library";
 import { answerWork, claimWork, createWork, editWork, getWork, owner, submitWork } from "@/lib/pops/lifecycle";
-import { addIdea, clearAgentIdeas, convertLegacyTask, deleteIdea, moveIdeaToOwner, saveProject, turnIdeaIntoTask, updatePreferences } from "@/lib/pops/projects-ideas";
+import { addIdea, clearAgentIdeas, deleteIdea, reclassifyWork, moveIdeaToOwner, saveProject, turnIdeaIntoTask, updatePreferences } from "@/lib/pops/projects-ideas";
 import { requireOwner } from "@/lib/pops/session";
 import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/errors";
 import { buildWorkPrompt } from "@/lib/pops/work-prompt";
@@ -16,7 +16,7 @@ type WorkCommand =
   | { action: "create" }
   | { action: "answer" | "redirect" | "delete" | "edit" | "run" | "import"; id: string; revision: number; key: string; fromDetail?: boolean }
   | { action: "project"; id?: string }
-  | { action: "convert"; id: string; revision: number; target: "project" | "idea" }
+  | { action: "convert"; id: string; revision: number; key: string; target: "project" | "idea" }
   | { action: "idea" | "preferences" | "clearIdeas" }
   | { action: "removeIdea" | "promoteIdea" | "pursueIdea"; id: string; key?: string };
 
@@ -84,10 +84,15 @@ export async function workAction(command: WorkCommand, _state: WorkFormState, fo
         return { prompt };
       }
       case "convert":
-        await convertLegacyTask(command.id, command.revision, command.target, command.target === "project" ? {
-          name: field(form, "name"), description: field(form, "description"), workspace: field(form, "workspace"),
-          repositories: field(form, "repositories").split(/[,\s]+/).filter(Boolean),
-        } : { title: field(form, "title"), notes: field(form, "notes"), projectId: optional(form, "projectId") });
+        await reclassifyWork(command.id, {
+          key: command.key, revision: command.revision, reason: "The owner reclassified this task.",
+          destination: command.target === "project" ? { kind: "project", project: {
+            name: field(form, "name"), description: field(form, "description"), workspace: field(form, "workspace"),
+            repositories: field(form, "repositories").split(/[,\s]+/).filter(Boolean),
+          } } : { kind: "idea", idea: {
+            title: field(form, "title"), notes: field(form, "notes"), projectId: optional(form, "projectId"),
+          } },
+        }, owner);
         leave = true;
         break;
       case "project":

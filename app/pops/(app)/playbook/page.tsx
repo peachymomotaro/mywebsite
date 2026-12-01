@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { reviewProposalAction, savePlaybookAction } from "@/app/pops/actions";
-import { FOUNDATIONAL_BOUNDARIES } from "@/lib/pops/constants";
+import { FOUNDATIONAL_BOUNDARIES, TASK_LIFECYCLE_RULES } from "@/lib/pops/constants";
 import { formatDateTime } from "@/lib/pops/format";
 import { getCurrentPlaybook, getProposal, listPlaybookVersions, listProposals } from "@/lib/pops/library";
 
@@ -80,6 +80,10 @@ export default async function PlaybookPage({ searchParams }: { searchParams: Pro
       )}
 
       <details className="pops-more" style={{ marginTop: 32 }}>
+        <summary>Task rules that apply to every workflow</summary>
+        <ul>{TASK_LIFECYCLE_RULES.map((rule) => <li key={rule}>{rule}</li>)}</ul>
+      </details>
+      <details className="pops-more">
         <summary>Permission boundaries that always apply ({FOUNDATIONAL_BOUNDARIES.length})</summary>
         <div className="pops-boundaries">
           <p className="pops-small pops-muted">Set in code and placed after the playbook in every prompt, so playbook edits cannot weaken them.</p>

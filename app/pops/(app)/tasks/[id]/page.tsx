@@ -86,10 +86,10 @@ export default async function WorkPage({ params }: { params: Promise<{ id: strin
     {task.legacy && <details className="pops-more"><summary>Evidence from before migration</summary>
       <pre className="pops-legacy-evidence">{JSON.stringify(task.legacy, null, 2)}</pre>
     </details>}
-    {!task.turn && <details className="pops-more"><summary>Convert legacy task</summary>
+    <details className="pops-more"><summary>Reclassify task</summary>
       <p>Keep the material you need in the new record. Conversion permanently removes the task and its associated records.</p>
       <details className="pops-more"><summary>Convert to project</summary>
-        <WorkForm action={workAction.bind(null, { action: "convert", id, revision: task.revision, target: "project" })} label="Convert to project">
+        <WorkForm action={workAction.bind(null, { action: "convert", id, revision: task.revision, key: randomUUID(), target: "project" })} label="Convert to project">
           <label>Project name <input name="name" required maxLength={120} defaultValue={task.title.slice(0, 120)} /></label>
           <label>Description <textarea name="description" maxLength={1200} defaultValue={task.description.slice(0, 1200)} /></label>
           <WorkspaceField value={task.workspace} />
@@ -97,13 +97,13 @@ export default async function WorkPage({ params }: { params: Promise<{ id: strin
         </WorkForm>
       </details>
       <details className="pops-more"><summary>Convert to idea</summary>
-        <WorkForm action={workAction.bind(null, { action: "convert", id, revision: task.revision, target: "idea" })} label="Convert to idea">
+        <WorkForm action={workAction.bind(null, { action: "convert", id, revision: task.revision, key: randomUUID(), target: "idea" })} label="Convert to idea">
           <label>Idea title <input name="title" required maxLength={200} defaultValue={task.title} /></label>
           <label>Notes <textarea name="notes" maxLength={8000} defaultValue={task.description} /></label>
           <ProjectField projects={projects} value={task.projectId} />
         </WorkForm>
       </details>
-    </details>}
+    </details>
     <NewTask projects={[]} originTaskId={id} />
     <details className="pops-more"><summary>Edit task</summary>
       <WorkForm action={workAction.bind(null, { ...command, key: randomUUID(), action: "edit" })} label="Save task">

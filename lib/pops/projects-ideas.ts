@@ -1,7 +1,8 @@
+import type { AgentScope } from "@/lib/pops/constants";
 import { getPopsDb } from "@/lib/pops/db";
-import { insertWork, owner, readWorkForMutation, removeWork, workTransaction, type WorkActor } from "@/lib/pops/lifecycle";
-import { ideaSchema, normalise, projectSchema } from "@/lib/pops/lifecycle-schema";
-import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/errors";
+import { ensureDeliverablesResolved, insertWork, owner, readWorkForMutation, removeWork, workMutation, workTransaction, type WorkActor } from "@/lib/pops/lifecycle";
+import { ideaSchema, normalise, projectSchema, reclassifySchema } from "@/lib/pops/lifecycle-schema";
+import { PopsConflictError, PopsForbiddenError, PopsNotFoundError } from "@/lib/pops/errors";
 
 export async function listProjects() {
   return getPopsDb().popsProject.findMany({ orderBy: [{ workspace: "asc" }, { name: "asc" }] });
@@ -88,35 +89,46 @@ export function clearAgentIdeas() {
   return workTransaction((tx) => tx.popsIdea.deleteMany({ where: { source: "agent" } }));
 }
 
-/** The owner can explicitly preserve a legacy objective as a project or idea. */
-export function convertLegacyTask(id: string, revision: number, target: "project" | "idea", raw: unknown) {
-  return workTransaction(async (tx) => {
+/** Keep a project or idea when the legacy record is not an outstanding task. */
+export function reclassifyWork(id: string, raw: unknown, actor: WorkActor, scopes: readonly AgentScope[] = []) {
+  const { key, revision, destination, reason, delivery } = reclassifySchema.parse(raw);
+  return workMutation(actor, "reclassify", key, { id, revision, destination, reason, delivery }, async (tx) => {
     const task = await readWorkForMutation(tx, id, revision);
-    if (task.turn) throw new PopsConflictError("Only tasks awaiting migration can be reclassified here.");
-    if (target === "project") {
-      const input = projectSchema.parse(raw);
+    if (actor.kind === "worker" || (actor.kind === "agent" && task.turn)) {
+      throw new PopsConflictError("Autonomous reclassification applies to pre-v2 tasks awaiting migration.");
+    }
+    await ensureDeliverablesResolved(tx, task, actor, !!delivery);
+    let destinationId: string;
+    if (destination.kind === "project") {
+      const { project: input } = destination;
       const nameKey = normalise(input.name);
       if (!nameKey) throw new PopsConflictError("The project name must contain a word or number.");
-      const project = await tx.popsProject.upsert({
-        where: { workspace_nameKey: { workspace: input.workspace, nameKey } },
-        update: {},
-        create: { ...input, nameKey, repositories: input.repositories.map((repo) => repo.toLowerCase()) },
+      if (await tx.popsProject.findUnique({ where: { workspace_nameKey: { workspace: input.workspace, nameKey } } })) {
+        throw new PopsConflictError("A matching project already exists. Preserve any useful task material there before resolving this task.");
+      }
+      const project = await tx.popsProject.create({
+        data: { ...input, nameKey, repositories: [...new Set(input.repositories.map((repo) => repo.toLowerCase()))] },
       });
       await tx.popsTask.updateMany({ where: { parentId: id, projectId: null }, data: {
         projectId: project.id, workspace: project.workspace, revision: { increment: 1 },
       } });
+      destinationId = project.id;
     } else {
-      const input = ideaSchema.parse(raw);
+      const { idea: input } = destination;
       const titleKey = normalise(input.title);
       if (!titleKey) throw new PopsConflictError("The idea must contain a word or number.");
-      const source = task.createdBy === "agent" ? "agent" : "owner";
+      const source = task.createdBy === "human" ? "owner" : "agent";
+      const scope = source === "agent" ? "ideas:manage" : "ideas:capture";
+      if (actor.kind === "agent" && !scopes.includes(scope)) throw new PopsForbiddenError(scope);
       if (source === "agent" && !(await tx.popsPreferences.findUnique({ where: { id: 1 } }))?.agentIdeas) {
         throw new PopsConflictError("Enable experimental agent ideas before preserving an agent-originated idea.");
       }
       if (input.projectId && !await tx.popsProject.findUnique({ where: { id: input.projectId } })) throw new PopsNotFoundError("Project");
       if (await tx.popsIdea.findFirst({ where: { titleKey } })) throw new PopsConflictError("An equivalent idea already exists.");
-      await tx.popsIdea.create({ data: { ...input, source, titleKey } });
+      const idea = await tx.popsIdea.create({ data: { ...input, source, titleKey } });
+      destinationId = idea.id;
     }
     await removeWork(tx, task, task.parentId);
+    return { taskId: id, action: destination.kind, destinationId };
   });
 }

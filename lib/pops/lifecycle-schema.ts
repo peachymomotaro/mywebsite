@@ -9,6 +9,7 @@ const revision = z.number().int().nonnegative();
 const httpUrl = z.url({ protocol: /^https?$/ }).max(2048);
 const nextAction = required(600);
 export const evidenceSchema = z.array(z.strictObject({ title: required(200), url: httpUrl })).max(12);
+const deliverySchema = z.strictObject({ url: httpUrl, verification: required(600) });
 const deliverables = z.array(z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("anki"), cards: z.array(ankiCardSchema).min(1).max(12) }),
   z.strictObject({ kind: z.literal("research"), title: required(200), content: required(14000) }),
@@ -52,7 +53,7 @@ export const taskOutcomeSchema = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("delete"), reason: required(800),
     basis: z.enum(["completed", "redundant", "superseded", "unnecessary", "owner_instruction"]),
-    delivery: z.strictObject({ url: httpUrl, verification: required(600) }).optional(),
+    delivery: deliverySchema.optional(),
   }),
 ]);
 
@@ -73,7 +74,7 @@ export const answerSchema = z.strictObject({
 
 export const consolidateSchema = z.strictObject({
   key, revision, survivorId: idSchema, survivorRevision: revision, reason: required(800),
-  delivery: z.strictObject({ url: httpUrl, verification: required(600) }).optional(),
+  delivery: deliverySchema.optional(),
 });
 
 export const projectSchema = z.strictObject({
@@ -83,6 +84,14 @@ export const projectSchema = z.strictObject({
 });
 
 export const ideaSchema = z.strictObject({ title: required(200), notes: details, projectId: idSchema.optional() });
+export const reclassifySchema = z.strictObject({
+  key, revision, reason: required(800), delivery: deliverySchema.optional(),
+  destination: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("project"), project: projectSchema }),
+    z.strictObject({ kind: z.literal("idea"), idea: ideaSchema }),
+  ]),
+});
+
 export const taskFilterSchema = z.strictObject({
   turn: z.enum(["agent", "human", "legacy"]).optional(),
   workspace: workspaceSchema.optional(), projectId: idSchema.optional(),

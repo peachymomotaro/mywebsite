@@ -12,7 +12,7 @@ Your turn shows the questions you can answer. Agent queue shows the next action 
 
 Automatic work is off by default. In an authorised deployment, set Vercel’s `CRON_SECRET`, enable merge checks in Settings and select a linked GitHub PR on each eligible task. The runner takes up to three expired or ready claims per daily invocation, uses a bounded GitHub read, and asks one question after three unsuccessful checks. For private repositories, use an optional `POPS_GITHUB_READ_TOKEN` with read access only to the linked repositories. The platform schedule starts only after deployment. [Vercel Cron Jobs](https://vercel.com/docs/cron-jobs)
 
-**Maintenance** prepares an explicitly requested, one-time prompt. A connected agent uses normal POps operations to resolve tasks and remove old agent ideas. The run and its summary live in the external conversation.
+**Maintenance** prepares an explicitly requested, one-time prompt. A connected agent uses normal POps operations to resolve tasks and remove old agent ideas. Maintenance can also turn verified pre-v2 records into projects or ideas. Reclassification keeps useful content in its destination and removes the legacy task. Idea conversions require the scope for their destination collection. The run and its summary live in the external conversation.
 
 ## Learning tools
 

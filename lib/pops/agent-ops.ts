@@ -1,17 +1,10 @@
 import { ZodError } from "zod";
 import type { AgentPrincipal } from "@/lib/pops/agent-auth";
-import type { AgentScope } from "@/lib/pops/constants";
+import { FOUNDATIONAL_BOUNDARIES, TASK_LIFECYCLE_RULES, type AgentScope } from "@/lib/pops/constants";
 import { createProposal, getCurrentPlaybook, listPipelines } from "@/lib/pops/library";
-import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/errors";
+import { PopsConflictError, PopsForbiddenError, PopsNotFoundError } from "@/lib/pops/errors";
 import { formatZodError, proposalSchema, type ProposalInput } from "@/lib/pops/validation";
 import { getPopsDb } from "@/lib/pops/db";
-
-export class PopsForbiddenError extends Error {
-  constructor(scope: string) {
-    super(`This credential lacks the ${scope} scope.`);
-    this.name = "PopsForbiddenError";
-  }
-}
 
 export function requireScope(principal: AgentPrincipal, scope: AgentScope) {
   if (!principal.scopes.includes(scope)) throw new PopsForbiddenError(scope);
@@ -47,7 +40,7 @@ export const agentOps = {
   async getPlaybook(principal: AgentPrincipal) {
     requireScope(principal, "tasks:read");
     const playbook = await getCurrentPlaybook();
-    return { version: playbook.version, content: playbook.content };
+    return { version: playbook.version, content: playbook.content, taskLifecycle: TASK_LIFECYCLE_RULES, permissionBoundaries: FOUNDATIONAL_BOUNDARIES };
   },
 
   async listPipelines(principal: AgentPrincipal) {

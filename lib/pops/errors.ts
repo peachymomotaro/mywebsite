@@ -11,3 +11,10 @@ export class PopsConflictError extends Error {
     this.name = "PopsConflictError";
   }
 }
+
+export class PopsForbiddenError extends Error {
+  constructor(scope: string) {
+    super(`This credential lacks the ${scope} scope.`);
+    this.name = "PopsForbiddenError";
+  }
+}

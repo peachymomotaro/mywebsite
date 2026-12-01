@@ -3,8 +3,8 @@ import type { AgentPrincipal } from "@/lib/pops/agent-auth";
 import { agentOps, requireScope } from "@/lib/pops/agent-ops";
 import type { AgentScope } from "@/lib/pops/constants";
 import { claimWork, consolidateWork, createWork, editWork, getWork, listWork, owner, submitWork } from "@/lib/pops/lifecycle";
-import { consolidateSchema, createWorkSchema, editWorkSchema, idSchema, ideaSchema, submitWorkSchema, taskFilterSchema } from "@/lib/pops/lifecycle-schema";
-import { addIdea, deleteIdea, listIdeas, listProjects } from "@/lib/pops/projects-ideas";
+import { consolidateSchema, createWorkSchema, editWorkSchema, idSchema, ideaSchema, reclassifySchema, submitWorkSchema, taskFilterSchema } from "@/lib/pops/lifecycle-schema";
+import { addIdea, deleteIdea, listIdeas, listProjects, reclassifyWork } from "@/lib/pops/projects-ideas";
 import { proposalSchema } from "@/lib/pops/validation";
 import { buildWorkPrompt } from "@/lib/pops/work-prompt";
 
@@ -43,6 +43,7 @@ export const workTools = {
   }), (p, { taskId, revision }) => claimWork(taskId, revision, actor(p)), "nondestructive"),
   pops_submit_task_outcome: tool("tasks:manage", "Apply one server-side transition: continue, ask one question, or permanently delete. Include completion or redundancy evidence before deletion. Read previous answers first.", task.extend({ input: submitWorkSchema }), (p, { taskId, input }) => submitWork(taskId, input, actor(p)), "destructive"),
   pops_consolidate_tasks: tool("tasks:manage", "Permanently remove a duplicate and retain the surviving task, shared evidence and children. Supply both current revisions.", task.extend({ input: consolidateSchema }), (p, { taskId, input }) => consolidateWork(taskId, input, actor(p)), "destructive"),
+  pops_reclassify_legacy_task: tool("tasks:manage", "Atomically convert a verified pre-v2 task into a project or an idea, then delete the task. Preserve useful material and verify delivery first. Original authorship determines the idea collection, which requires its own idea scope.", task.extend({ input: reclassifySchema }), (p, { taskId, input }) => reclassifyWork(taskId, input, actor(p), p.scopes), "destructive"),
   pops_create_agent_idea: tool("ideas:manage", "Add a speculative idea to the experimental agent collection if enabled. Check for equivalents first.", ideaSchema, (p, input) => addIdea(input, actor(p)), "nondestructive"),
   pops_capture_my_idea: tool("ideas:capture", "Capture an idea in My ideas only when the owner explicitly asks. Supply their instruction. Use the experimental collection for your own suggestions.", ideaSchema.extend({
     ownerInstruction: z.string().trim().min(1).max(1000),

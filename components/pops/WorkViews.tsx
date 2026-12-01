@@ -4,10 +4,10 @@ import type { PopsProject } from "@prisma/client";
 import { workAction } from "@/app/pops/work-actions";
 import { WorkForm } from "@/components/pops/WorkForm";
 import { WORKSPACES } from "@/lib/pops/constants";
-import type { publicWork } from "@/lib/pops/lifecycle";
+import type { workCard } from "@/lib/pops/lifecycle";
 import { evidenceSchema, questionSchema } from "@/lib/pops/lifecycle-schema";
 
-type Task = ReturnType<typeof publicWork>;
+type Task = ReturnType<typeof workCard>;
 export const workspaces = ["work", "learn", "writing", "experiments", "personal"] as const;
 export const workspaceName = (workspace: (typeof workspaces)[number]) => workspace === "learn" ? "Learn" : WORKSPACES[workspace].label;
 

@@ -27,6 +27,7 @@ export const POST = withAgent<Context>(async (principal, request, { params }) =>
     if (!id) return workTools.pops_create_task.execute(principal, await readJsonBody(request));
     if (action === "outcome") return workTools.pops_submit_task_outcome.execute(principal, { taskId: id, input: await readJsonBody(request) });
     if (action === "consolidate") return workTools.pops_consolidate_tasks.execute(principal, { taskId: id, input: await readJsonBody(request) });
+    if (action === "reclassify") return workTools.pops_reclassify_legacy_task.execute(principal, { taskId: id, input: await readJsonBody(request) });
     if (action === "claim") {
       const input = await readJsonBody(request);
       return workTools.pops_claim_task.execute(principal, { ...input, taskId: id });

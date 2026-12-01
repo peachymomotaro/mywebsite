@@ -45,7 +45,7 @@ import { createPipeline, createProposal, deletePipeline, ensurePopsDefaults, get
 import { deletePipelineAction } from "@/app/pops/actions";
 import { workAction } from "@/app/pops/work-actions";
 import { answerWork, createWork, editWork, getWork, listWork, owner, submitWork } from "@/lib/pops/lifecycle";
-import { addIdea, convertLegacyTask, listIdeas, saveProject, updatePreferences } from "@/lib/pops/projects-ideas";
+import { addIdea, listIdeas, reclassifyWork, saveProject, updatePreferences } from "@/lib/pops/projects-ideas";
 import { runAutomaticWork } from "@/lib/pops/automatic-work";
 import { buildWorkPrompt } from "@/lib/pops/work-prompt";
 import * as proposalsRoute from "@/app/api/pops/v1/proposals/route";
@@ -492,6 +492,10 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
     await submitWork(legacy.id, { key: "adopt-learning", revision: 0, completionCondition: "Verify the card delivery.",
       outcome: { action: "continue", nextAction: "Deliver approved cards." }, deliverables: [deliverable],
     }, actor);
+    const queued = (await listWork({ turn: "agent" })).tasks.find((task) => task.id === legacy.id);
+    expect(queued).toMatchObject({ id: legacy.id, nextAction: "Deliver approved cards." });
+    expect(queued).not.toHaveProperty("deliverables");
+    expect(queued).not.toHaveProperty("answers");
     const prompt = await buildWorkPrompt(await getWork(legacy.id), "learn-textbook-anki");
     expect(prompt).toContain("example-card");
     expect(prompt).toContain("pops_submit_task_outcome");
@@ -504,10 +508,42 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
   it("converts a project-like legacy record and preserves a child task", async () => {
     const legacy = await prisma.popsTask.create({ data: { title: "Writing project", workspace: "writing" } });
     const child = await prisma.popsTask.create({ data: { parentId: legacy.id, title: "Draft one paragraph", workspace: "writing" } });
-    await convertLegacyTask(legacy.id, 0, "project", { name: "Writing project", workspace: "writing" });
+    await reclassifyWork(legacy.id, { key: "project-conversion", revision: 0, reason: "The legacy record represents ongoing writing.",
+      destination: { kind: "project", project: { name: "Writing project", workspace: "writing" } },
+    }, owner);
     const project = await prisma.popsProject.findFirstOrThrow({ where: { name: "Writing project" } });
     expect(await prisma.popsTask.findUnique({ where: { id: legacy.id } })).toBeNull();
     expect(await prisma.popsTask.findUniqueOrThrow({ where: { id: child.id } })).toMatchObject({ projectId: project.id, parentId: null });
+  });
+
+  it("lets scoped maintenance reclassify legacy ideas without elevating agent suggestions", async () => {
+    const call = async (taskId: string, input: unknown, auth = token) => {
+      const response = await mcpRoute.POST(api("/api/pops/mcp", { auth, body: {
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+          name: "pops_reclassify_legacy_task", arguments: { taskId, input },
+        },
+      } }));
+      return (await response.json()).result;
+    };
+    const legacy = await prisma.popsTask.create({ data: { title: "Agent-generated experiment", workspace: "experiments", createdBy: "agent" } });
+    const input = { key: "legacy-idea-reclass", revision: 0, reason: "The task describes an uncommitted experiment.",
+      destination: { kind: "idea", idea: { title: legacy.title } },
+    };
+    const reader = (await createAgentCredential("Read only", ["tasks:read"])).token;
+    expect((await call(legacy.id, input, reader)).isError).toBe(true);
+    expect((await call(legacy.id, input)).isError).toBe(true);
+    await updatePreferences({ agentIdeas: true });
+    const taskOnly = (await createAgentCredential("Task management only", ["tasks:manage"])).token;
+    expect((await call(legacy.id, input, taskOnly)).isError).toBe(true);
+    const changed = await call(legacy.id, input);
+    expect(changed.structuredContent).toMatchObject({ taskId: legacy.id, action: "idea", duplicate: false });
+    expect(await prisma.popsIdea.findUniqueOrThrow({ where: { id: changed.structuredContent.destinationId } })).toMatchObject({ source: "agent" });
+    expect((await call(legacy.id, input)).structuredContent).toMatchObject({ duplicate: true });
+    expect(await prisma.popsTask.findUnique({ where: { id: legacy.id } })).toBeNull();
+
+    const current = await createWork(newWork("v2-classification-denied"), owner);
+    expect((await call(current.taskId, { ...input, key: "deny-reclassify-current" })).isError).toBe(true);
+    expect(await getWork(current.taskId)).toMatchObject({ turn: "agent" });
   });
 
   it("isolates generated ideas from personal ideas, tasks and quiz credentials", async () => {

@@ -11,7 +11,7 @@ import {
 export type WorkActor = { kind: "owner" | "agent" | "worker"; id: string };
 export const owner: WorkActor = { kind: "owner", id: "owner" };
 export type WorkTx = Prisma.TransactionClient;
-type Receipt = { taskId: string; revision?: number; action: string };
+type Receipt = { taskId: string; revision?: number; action: string; destinationId?: string };
 type Answer = { question: string; answer: string };
 const DAY = 86_400_000;
 const LEASE_MS = 30 * 60_000;
@@ -26,7 +26,7 @@ export async function workTransaction<T>(fn: (tx: WorkTx) => Promise<T>) {
   });
 }
 
-async function mutate(actor: WorkActor, operation: string, key: string, payload: unknown, fn: (tx: WorkTx) => Promise<Receipt>) {
+export async function workMutation(actor: WorkActor, operation: string, key: string, payload: unknown, fn: (tx: WorkTx) => Promise<Receipt>) {
   const now = new Date();
   const receiptKey = hashContent([actor.kind, actor.id, key]);
   const digest = hashContent({ operation, payload });
@@ -111,12 +111,12 @@ export async function insertWork(tx: WorkTx, raw: unknown, actor: WorkActor) {
 
 export function createWork(raw: unknown, actor: WorkActor) {
   const input = createWorkSchema.parse(raw);
-  return mutate(actor, "create", input.key, input, (tx) => insertWork(tx, input, actor));
+  return workMutation(actor, "create", input.key, input, (tx) => insertWork(tx, input, actor));
 }
 
 export function editWork(id: string, raw: unknown, actor: WorkActor) {
   const { key, revision, ...input } = editWorkSchema.parse(raw);
-  return mutate(actor, "edit", key, { id, revision, input }, async (tx) => {
+  return workMutation(actor, "edit", key, { id, revision, input }, async (tx) => {
     const task = await readWorkForMutation(tx, id, revision);
     if (input.autoPrUrl !== undefined && actor.kind !== "owner") throw new PopsConflictError("The owner enables automatic execution.");
     const projectId = input.projectId === undefined ? task.projectId : input.projectId;
@@ -139,7 +139,7 @@ export function editWork(id: string, raw: unknown, actor: WorkActor) {
   });
 }
 
-async function ensureDeliverablesResolved(tx: WorkTx, task: PopsTask, actor: WorkActor, delivery: boolean) {
+export async function ensureDeliverablesResolved(tx: WorkTx, task: PopsTask, actor: WorkActor, delivery: boolean) {
   if (actor.kind === "owner" || delivery) return;
   const legacyRuns = await tx.popsAgentRun.findMany({ where: { taskId: task.id }, select: { artefacts: true } });
   if ((task.deliverables as unknown as WorkDeliverables).length ||
@@ -160,7 +160,7 @@ export async function removeWork(tx: WorkTx, task: PopsTask, parentId: string | 
 
 export function submitWork(id: string, raw: unknown, actor: WorkActor) {
   const { key, revision, outcome, ...input } = submitWorkSchema.parse(raw);
-  return mutate(actor, "submit", key, { id, revision, outcome, input }, async (tx) => {
+  return workMutation(actor, "submit", key, { id, revision, outcome, input }, async (tx) => {
     const task = await readWorkForMutation(tx, id, revision);
     const liveLease = !!task.leaseUntil && task.leaseUntil > new Date();
     if (input.leaseKey && (!liveLease || input.leaseKey !== task.leaseKey)) {
@@ -214,7 +214,7 @@ export function submitWork(id: string, raw: unknown, actor: WorkActor) {
 
 export function answerWork(id: string, raw: unknown) {
   const { key, revision, answer } = answerSchema.parse(raw);
-  return mutate(owner, "answer", key, { id, revision, answer }, async (tx) => {
+  return workMutation(owner, "answer", key, { id, revision, answer }, async (tx) => {
     const task = await readWorkForMutation(tx, id, revision);
     if (task.turn !== "human") throw new PopsConflictError("This task has no question awaiting your answer.");
     const question = questionSchema.parse(task.question);
@@ -240,7 +240,7 @@ export function answerWork(id: string, raw: unknown) {
 export function consolidateWork(id: string, raw: unknown, actor: WorkActor) {
   const { key, revision, survivorId, survivorRevision, reason, delivery } = consolidateSchema.parse(raw);
   if (id === survivorId) throw new PopsConflictError("Choose a different surviving task.");
-  return mutate(actor, "consolidate", key, { id, revision, survivorId, survivorRevision, reason, delivery }, async (tx) => {
+  return workMutation(actor, "consolidate", key, { id, revision, survivorId, survivorRevision, reason, delivery }, async (tx) => {
     const task = await readWorkForMutation(tx, id, revision);
     const survivor = await readWorkForMutation(tx, survivorId, survivorRevision);
     if (actor.kind !== "owner" && task.turn === "human") throw new PopsConflictError("Resolve the owner’s question before consolidating.");
@@ -261,25 +261,35 @@ export function consolidateWork(id: string, raw: unknown, actor: WorkActor) {
   });
 }
 
-export function publicWork(task: PopsTask) {
+const workListColumns = {
+  id: true, title: true, workspace: true, projectId: true, parentId: true, turn: true, revision: true,
+  nextAction: true, question: true, summary: true, evidence: true, autoPrUrl: true, leaseUntil: true,
+  status: true, deletedAt: true, suggestedNextAction: true,
+} satisfies Prisma.PopsTaskSelect;
+
+export function workCard(task: Pick<PopsTask, keyof typeof workListColumns>) {
   const {
-    id, title, workspace, description, projectId, parentId, turn, revision, completionCondition, nextAction, question,
-    answers, summary, evidence, deliverables, autoPrUrl,
+    id, title, workspace, projectId, parentId, turn, revision, nextAction, question, summary, evidence, autoPrUrl,
   } = task;
   return {
-    id, title, workspace, description, projectId, parentId, turn, revision, completionCondition, nextAction, question,
-    answers, summary, evidence, deliverables, autoPrUrl, claimed: !!task.leaseUntil && task.leaseUntil > new Date(),
+    id, title, workspace, projectId, parentId, turn, revision, nextAction, question, summary, evidence, autoPrUrl,
+    claimed: !!task.leaseUntil && task.leaseUntil > new Date(),
   };
+}
+
+export function publicWork(task: PopsTask) {
+  const { description, completionCondition, answers, deliverables } = task;
+  return { ...workCard(task), description, completionCondition, answers, deliverables };
 }
 
 export async function listWork(raw: unknown = {}) {
   const { turn, workspace, projectId, cursor } = taskFilterSchema.parse(raw);
   const tasks = await getPopsDb().popsTask.findMany({
     where: { turn: turn === "legacy" ? null : turn ?? { not: null }, projectId, workspace, id: cursor ? { gt: cursor } : undefined },
-    orderBy: { id: "asc" }, take: 101,
+    orderBy: { id: "asc" }, take: 101, select: workListColumns,
   });
   return { tasks: tasks.slice(0, 100).map((task) => ({
-    ...publicWork(task),
+    ...workCard(task),
     ...(turn === "legacy" ? { previousStatus: task.deletedAt ? "deleted" : task.status, previousNextAction: task.suggestedNextAction } : {}),
   })), nextCursor: tasks.length > 100 ? tasks[99].id : null };
 }

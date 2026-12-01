@@ -10,7 +10,7 @@ const op = (operationId: string, schema?: object, path = false, query: string[] 
   parameters: [...(path ? [pathId] : []), ...query.map((name) => ({ name, in: "query", schema: { type: "string" } }))],
   ...(schema ? { requestBody: { required: true, content: { "application/json": { schema } } } } : {}),
 });
-const nested = (tool: typeof workTools.pops_update_task | typeof workTools.pops_submit_task_outcome | typeof workTools.pops_consolidate_tasks) =>
+const nested = (tool: typeof workTools.pops_update_task | typeof workTools.pops_submit_task_outcome | typeof workTools.pops_consolidate_tasks | typeof workTools.pops_reclassify_legacy_task) =>
   (tool.inputSchema.properties as Record<string, object>).input;
 
 export function buildOpenApiDocument() {
@@ -25,6 +25,7 @@ export function buildOpenApiDocument() {
       "/api/pops/v2/tasks/{id}": { get: op("getTask", undefined, true), patch: op("updateTask", nested(workTools.pops_update_task), true) },
       "/api/pops/v2/tasks/{id}/outcome": { post: op("submitTaskOutcome", nested(workTools.pops_submit_task_outcome), true) },
       "/api/pops/v2/tasks/{id}/consolidate": { post: op("consolidateTasks", nested(workTools.pops_consolidate_tasks), true) },
+      "/api/pops/v2/tasks/{id}/reclassify": { post: op("reclassifyLegacyTask", nested(workTools.pops_reclassify_legacy_task), true) },
       "/api/pops/v2/tasks/{id}/claim": { post: op("claimTask", z.toJSONSchema(z.strictObject({ revision: z.number().int().nonnegative() })), true) },
       "/api/pops/v2/tasks/{id}/prompt": { get: op("getTaskPrompt", undefined, true, ["pipeline"]) },
       "/api/pops/v2/projects": { get: op("listProjects") },
