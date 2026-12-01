@@ -60,7 +60,7 @@ export default async function WorkPage({ params }: { params: Promise<{ id: strin
       </WorkForm>
     </section>}
     {task.turn !== "human" && <details className="pops-more">
-      <summary>Submit agent outcome</summary>
+      <summary>Import outcome from an unconnected agent</summary>
       <WorkForm action={workAction.bind(null, { ...command, action: "import" })} label="Apply outcome">
         <label>Outcome JSON <textarea name="result" required rows={6} /></label>
       </WorkForm>

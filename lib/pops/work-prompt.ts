@@ -40,7 +40,9 @@ ${[...FOUNDATIONAL_BOUNDARIES, ...WORKSPACES[task.workspace].boundaries].map((li
 
 ${TASK_LIFECYCLE_RULES.map((rule) => `- ${rule}`).join("\n")}
 
-Use MCP \`pops_submit_task_outcome\` with \`taskId: "${task.id}"\` and \`input\`, or paste only the input JSON on ${base}/pops/tasks/${task.id}.
+When this work run ends, write the outcome directly to the POps task before replying. Call MCP \`pops_submit_task_outcome\` yourself with \`taskId: "${task.id}"\` and the completed \`input\` below. Once POps confirms the transition, briefly tell the owner what changed.
+
+If the connection cannot write to POps, explain the blocker and include the completed input as a single JSON block for manual import at ${base}/pops/tasks/${task.id}. If POps rejects a stale revision or lease, read the current task before deciding whether the outcome can still apply.
 ${lease ? `The execution lease expires at ${lease.until.toISOString()}. Use revision ${task.revision} and leaseKey "${lease.key}".` : `Use revision ${task.revision} from this task read.`}
 
 Supply one outcome:
@@ -50,7 +52,7 @@ Supply one outcome:
 
 For a completion question, include an explicit option with consequence \`{"action":"delete"}\` and another option with \`{"action":"continue","nextAction":"A concrete action"}\` when useful. The owner’s selected option is applied immediately.
 
-Use one unique \`key\` per submission and reuse it for an identical retry. This transition replaces the previous action. Optional input fields are \`summary\`, \`evidence\` (title and URL), and \`deliverables\`. The owner interface accepts this template after you replace the sample outcome:
+Use one unique \`key\` per submission and reuse it for an identical retry. This transition replaces the previous action. Optional input fields are \`summary\`, \`evidence\` (title and URL), and \`deliverables\`. Replace the sample outcome before calling the tool:
 
 \`\`\`json
 ${JSON.stringify({ key: lease?.key ?? `task-${task.id}-${task.revision}`, revision: task.revision, ...(lease ? { leaseKey: lease.key } : {}), outcome: { action: "continue", nextAction: "Replace with the next action" } }, null, 2)}
