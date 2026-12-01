@@ -35,9 +35,9 @@ export async function handleMcpMessage(principal: AgentPrincipal, message: JsonR
       return rpcResult(message.id, {
         protocolVersion: SUPPORTED_VERSIONS.includes(requested) ? requested : SUPPORTED_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "pops", version: "2.0.0" },
+        serverInfo: { name: "pops", version: "2.1.0" },
         instructions:
-          "Read the task and prior answers before acting. Submit exactly one outcome: continue, ask the owner, or permanently delete once completion or redundancy is verified. Standing POps permissions are separate from permission to change external systems.",
+          "Read the task and prior answers before acting. Submit exactly one outcome: continue, ask the owner, or permanently delete once completion or redundancy is verified. Use the granted maintenance scopes to manage proposals and versioned instructions. Foundational permissions and external authority remain enforced separately.",
       });
     }
     case "ping":

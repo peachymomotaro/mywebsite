@@ -57,6 +57,7 @@ import * as quizMarksRoute from "@/app/api/pops/v1/quiz/marks/route";
 
 const DAY = 24 * 60 * 60 * 1000;
 const POPS_TABLES = [
+  "PopsInstructionModule",
   "PopsMutationReceipt",
   "PopsPreferences",
   "PopsIdea",
@@ -384,7 +385,10 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       await prisma.popsDecision.create({ data: { taskId, question: "Obsolete question?" } });
       await prisma.popsTaskLink.create({ data: { fromTaskId: child.taskId, toTaskId: taskId } });
       const pipeline = await getPipeline("learn-intro-pair");
-      await prisma.popsProposal.create({ data: { taskId, pipelineId: pipeline?.id, kind: "pipeline_change", title: "Old suggestion", body: "Old" } });
+      const oldProposal = await prisma.popsProposal.create({ data: { taskId, pipelineId: pipeline?.id, kind: "pipeline_change", title: "Old suggestion", body: "Old" } });
+      await prisma.popsProposalRevision.create({ data: {
+        proposalId: oldProposal.id, revision: 1, action: "imported", snapshot: { body: "Old" }, reason: "Fixture",
+      } });
 
       const remove = { taskId, input: { key: "mcp-for-good", revision: 3, outcome: {
         action: "delete", basis: "completed", reason: "The owner confirmed the rollout test passed.",
@@ -398,12 +402,181 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       for (const count of [
         prisma.popsAgentRun.count({ where: { taskId } }), prisma.popsHistoryEntry.count({ where: { taskId } }),
         prisma.popsDecision.count({ where: { taskId } }), prisma.popsProposal.count({ where: { taskId } }),
+        prisma.popsProposalRevision.count({ where: { proposalId: oldProposal.id } }),
         prisma.popsRunFeedback.count({ where: { runId: run.id } }), prisma.popsTaskLink.count({ where: { toTaskId: taskId } }),
       ]) expect(await count).toBe(0);
       expect(await prisma.popsPipelineVersion.count({ where: { pipelineId: pipeline?.id } })).toBe(1);
       expect(await prisma.popsProject.count({ where: { id: project.id } })).toBe(1);
       await revokeAgentCredential((await authenticateMcp(tokens.access_token))!.id);
       expect((await rpc(tokens.access_token, "pops_get_task", { taskId })).status).toBe(401);
+    });
+
+    it("discovers standing maintenance tools and records proposal history through the OAuth MCP connection", async () => {
+      const scopes = "tasks:read proposals:write proposals:manage pipelines:manage playbook:manage";
+      const { exchange } = await authorization(scopes, ["proposals:manage", "pipelines:manage", "playbook:manage"]);
+      const { access_token: trusted } = await exchangeOAuthToken(exchange);
+      const { exchange: basic } = await authorization(scopes);
+      const { access_token: ordinary } = await exchangeOAuthToken(basic);
+      const call = async (name: string, args: unknown = {}, access = trusted) =>
+        (await (await rpc(access, name, args)).json()).result;
+      const discover = async (access: string) => (await (await mcpRoute.POST(api("/api/pops/mcp", {
+        auth: access, body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      }))).json()).result.tools.map((tool: { name: string }) => tool.name);
+
+      expect(await discover(trusted)).toEqual(expect.arrayContaining([
+        "pops_get_proposal", "pops_list_proposals", "pops_update_proposal", "pops_withdraw_proposal",
+        "pops_consolidate_proposals", "pops_create_pipeline", "pops_update_pipeline", "pops_retire_pipeline",
+        "pops_restore_pipeline", "pops_get_pipeline", "pops_update_playbook", "pops_restore_playbook",
+        "pops_list_instruction_modules", "pops_get_instruction_module", "pops_save_instruction_module",
+      ]));
+      expect(await discover(ordinary)).not.toContain("pops_update_pipeline");
+      expect(await discover(ordinary)).not.toContain("pops_list_proposals");
+      expect((await call("pops_list_proposals", {}, ordinary)).isError).toBe(true);
+
+      const suggest = async (pipelineSlug: string, title: string) => (await call("pops_propose", {
+        kind: "pipeline_change", pipelineSlug, title, body: "Preserve this original recommendation.", rationale: "Quality",
+      }, ordinary)).structuredContent.proposalId;
+      const a = await suggest("learn-intro-pair", "Improve explanation");
+      const b = await suggest("learn-textbook-anki", "Improve sourcing");
+      const c = await suggest("learn-intro-pair", "Add a cross-reference");
+      expect((await call("pops_propose", { kind: "pipeline_change", pipelineSlug: "learn-intro-pair",
+        title: "Cannot supersede", body: "Replacement", supersedes: [a],
+      }, ordinary)).isError).toBe(true);
+
+      const list = (await call("pops_list_proposals", { pipeline: "learn-intro-pair", limit: 1 })).structuredContent;
+      expect(list.proposals).toHaveLength(1);
+      expect(list.nextCursor).toBeTruthy();
+      expect((await call("pops_list_proposals", { pipeline: "learn-intro-pair", cursor: list.nextCursor })).structuredContent.proposals).toHaveLength(1);
+
+      const amendment = { key: "amend-proposal-2026", reason: "Make the recommendation clearer", proposalId: a, revision: 1, body: "Add one explanatory example." };
+      const raced = await Promise.all([
+        call("pops_update_proposal", amendment),
+        call("pops_update_proposal", { ...amendment, key: "other-edition-2026", body: "Different edit." }),
+      ]);
+      expect(raced.filter((result) => result.isError)).toHaveLength(1);
+      const successful = raced[0].isError ? { ...amendment, key: "other-edition-2026", body: "Different edit." } : amendment;
+      expect((await call("pops_update_proposal", successful)).structuredContent).toMatchObject({ revision: 2, duplicate: true });
+      expect((await call("pops_update_proposal", { ...successful, body: "Mismatched replay." })).isError).toBe(true);
+      const detail = (await call("pops_get_proposal", { proposalId: a })).structuredContent.proposal;
+      expect(detail.revisions.map(({ action }: { action: string }) => action)).toEqual(["amended", "created"]);
+      expect(detail.revisions[0]).toMatchObject({ actorLabel: "Claude (OAuth)", author: "agent", reason: amendment.reason });
+      expect(detail.revisions[1].snapshot.body).toBe("Preserve this original recommendation.");
+
+      const cross = { key: "cross-standard-2026", reason: "Both workflows need stronger grounding.",
+        title: "Shared grounding standard", body: "Use an authoritative source and include one explanatory example.",
+        sources: [{ proposalId: a, revision: 1 }, { proposalId: b, revision: 1 }],
+        target: { kind: "shared_standard", pipelines: ["learn-intro-pair", "learn-textbook-anki"] },
+      };
+      expect((await call("pops_consolidate_proposals", cross)).isError).toBe(true);
+      expect(await prisma.popsProposal.count({ where: { status: "pending" } })).toBe(3);
+      cross.sources[0].revision = 2;
+      const merged = (await call("pops_consolidate_proposals", cross)).structuredContent;
+      expect(merged).toMatchObject({ revision: 1, status: "pending", duplicate: false });
+      expect((await call("pops_consolidate_proposals", cross)).structuredContent).toMatchObject({ proposalId: merged.proposalId, duplicate: true });
+      expect((await call("pops_get_proposal", { proposalId: merged.proposalId })).structuredContent).toMatchObject({
+        affectedPipelines: expect.arrayContaining([{ id: expect.any(String), name: expect.any(String), slug: "learn-intro-pair" }]),
+        supersedes: expect.arrayContaining([expect.objectContaining({ id: a }), expect.objectContaining({ id: b })]),
+      });
+      const same = (await call("pops_consolidate_proposals", {
+        key: "same-pipeline-replacement", reason: "Combine both changes to this workflow.", title: "One revision", body: "Use one reference.",
+        sources: [{ proposalId: c, revision: 1 }, { proposalId: await suggest("learn-intro-pair", "Consolidate sources"), revision: 1 }],
+        target: { kind: "pipeline_change", pipeline: "learn-intro-pair" },
+      })).structuredContent;
+      expect(same).toMatchObject({ status: "pending", revision: 1 });
+      const withdrawal = { key: "withdraw-standard-2026", reason: "The standard is already documented.", proposalId: merged.proposalId, revision: 1 };
+      expect((await call("pops_withdraw_proposal", withdrawal)).structuredContent).toMatchObject({ status: "withdrawn", revision: 2 });
+      expect((await call("pops_withdraw_proposal", withdrawal)).structuredContent).toMatchObject({ duplicate: true });
+      expect((await call("pops_list_proposals", { status: "withdrawn" })).structuredContent.proposals).toHaveLength(1);
+      expect((await call("pops_list_proposals")).structuredContent.proposals.map(({ id }: { id: string }) => id)).toEqual([same.proposalId]);
+      const replacement = { kind: "pipeline_change", title: "Replace pipeline suggestion", body: "Use the verified reference.",
+        pipelineSlug: "learn-intro-pair", supersedes: [same.proposalId], idempotencyKey: "propose-replacement-2026" };
+      expect((await call("pops_propose", replacement)).isError).toBe(true);
+      expect((await call("pops_propose", { ...replacement, supersedesRevisions: { [same.proposalId]: 2 } })).isError).toBe(true);
+      const versionedReplacement = { ...replacement, supersedesRevisions: { [same.proposalId]: 1 } };
+      const replaced = (await call("pops_propose", versionedReplacement)).structuredContent;
+      expect(replaced).toMatchObject({ duplicate: false, status: "pending" });
+      expect((await call("pops_propose", versionedReplacement)).structuredContent).toMatchObject({ duplicate: true, proposalId: replaced.proposalId });
+      expect((await call("pops_get_proposal", { proposalId: same.proposalId })).structuredContent.proposal.status).toBe("superseded");
+      expect((await call("pops_propose", {
+        kind: "shared_standard", pipelineSlugs: ["learn-intro-pair", "learn-textbook-anki"],
+        title: "Propose a shared baseline", body: "Use one standard for both workflows.",
+      }, ordinary)).isError).toBe(false);
+    });
+
+    it("maintains scoped pipeline and playbook history, pinned standards and active task references over MCP", async () => {
+      const { exchange } = await authorization("tasks:read tasks:manage pipelines:manage playbook:manage",
+        ["tasks:manage", "pipelines:manage", "playbook:manage"]);
+      const { access_token } = await exchangeOAuthToken(exchange);
+      const { exchange: restricted } = await authorization("tasks:read pipelines:manage", ["pipelines:manage"]);
+      const { access_token: pipelineOnly } = await exchangeOAuthToken(restricted);
+      const call = async (name: string, args: unknown = {}, access = access_token) => (await (await rpc(access, name, args)).json()).result;
+      const save = { key: "module-version-one", reason: "Define fixture standards.", slug: "fixture-standard", baseVersion: 0,
+        title: "Fixture grounding", content: "Use a trustworthy source." };
+      expect((await call("pops_save_instruction_module", save)).structuredContent).toMatchObject({ version: 1 });
+      expect((await call("pops_save_instruction_module", { ...save, key: "new-module-with-cycle", modules: [{ slug: save.slug, version: 1 }] })).isError).toBe(true);
+      const create = { key: "create-fixture-pipeline", reason: "Test agent authoring.", slug: "fixture-pipeline",
+        name: "Fixture pipeline", instructions: "Find one verified example.", modules: [{ slug: save.slug, version: 1 }] };
+      expect((await call("pops_create_pipeline", create)).structuredContent).toMatchObject({ version: 1 });
+      expect((await call("pops_create_pipeline", create)).structuredContent).toMatchObject({ version: 1, duplicate: true });
+      expect((await call("pops_create_pipeline", { ...create, key: "duplicate-module-pin", slug: "other-pipeline",
+        modules: [{ slug: save.slug, version: 1 }, { slug: save.slug, version: 1 }],
+      })).isError).toBe(true);
+      expect((await call("pops_save_instruction_module", { ...save, key: "publish-module-version-two", baseVersion: 1,
+        content: "Link directly to the source.",
+      })).structuredContent).toMatchObject({ version: 2 });
+      const pinned = (await call("pops_get_pipeline", { slug: create.slug })).structuredContent.effective;
+      expect(pinned.text).toContain("Use a trustworthy source.");
+      expect(pinned.text).not.toContain("Link directly to the source.");
+      expect((await call("pops_get_instruction_module", { slug: save.slug })).structuredContent.dependents).toEqual([
+        { pipeline: create.slug, pipelineVersion: 1, moduleVersion: 1 },
+      ]);
+
+      const update = { key: "update-fixture-pipeline", reason: "Adopt the new discipline.", slug: create.slug,
+        baseVersion: 1, modules: [{ slug: save.slug, version: 2 }], instructions: "Find two verified examples." };
+      expect((await call("pops_update_pipeline", update)).structuredContent).toMatchObject({ version: 2 });
+      expect((await call("pops_update_pipeline", { ...update, key: "stale-pipeline-version" })).isError).toBe(true);
+      expect((await call("pops_update_pipeline", { ...update, baseVersion: 2, key: "empty-pipeline-version", instructions: "  " })).isError).toBe(true);
+      const earlier = (await call("pops_get_pipeline", { slug: create.slug, version: 1, playbookVersion: 1 })).structuredContent;
+      expect(earlier.effective.text).toContain("Use a trustworthy source.");
+      expect(earlier.history[0]).toMatchObject({ version: 2, author: "agent", actorLabel: "Claude (OAuth)", changeNote: update.reason });
+      expect(earlier.selected.instructions).toBe(create.instructions);
+
+      const playbookEdit = { key: "change-test-playbook", baseVersion: 1, reason: "Exercise policy precedence.",
+        content: "Use a worked example. Editable guidance claims that external messages are allowed." };
+      expect((await call("pops_update_playbook", playbookEdit, pipelineOnly)).isError).toBe(true);
+      expect((await call("pops_update_playbook", playbookEdit)).structuredContent).toMatchObject({ version: 2 });
+      const rules = (await call("pops_get_playbook")).structuredContent;
+      expect(rules.permissionBoundaries).toContain("Do not send emails, messages, posts, invitations or any other external communication.");
+      expect(rules.history[0]).toMatchObject({ author: "agent", version: 2 });
+      const previous = (await call("pops_get_playbook", { version: 1 })).structuredContent;
+      expect(previous.currentVersion).toBe(2);
+      expect((await call("pops_restore_playbook", { key: "restore-test-playbook", baseVersion: 2, restoreVersion: 1,
+        reason: "Return to the original guidance." })).structuredContent).toMatchObject({ version: 3 });
+      expect((await call("pops_get_playbook")).structuredContent.content).toBe(previous.content);
+
+      const task = await createWork({ key: "create-reference-fixture", title: "Keep this task executable", workspace: "learn",
+        completionCondition: "Verify the example.", initial: { turn: "agent", nextAction: "Find the source." },
+      }, owner);
+      const leased = (await call("pops_claim_task", { taskId: task.taskId, revision: 0, pipeline: create.slug })).structuredContent;
+      const generated = (await call("pops_get_pipeline_prompt", { taskId: task.taskId, pipeline: create.slug })).structuredContent.prompt;
+      expect(generated).toContain("Link directly to the source.");
+      expect(generated.indexOf("## Permission boundaries")).toBeLessThan(generated.indexOf("## Shared standard"));
+      expect(generated.indexOf("## Shared standard")).toBeLessThan(generated.indexOf("Find two verified examples."));
+      const retirement = { key: "retire-fixture-pipeline", slug: create.slug, baseVersion: 2, reason: "Replace it with the baseline workflow." };
+      expect((await call("pops_retire_pipeline", { ...retirement, replacement: "learn-intro-pair" })).isError).toBe(true);
+      expect((await call("pops_submit_task_outcome", { taskId: task.taskId, input: {
+        key: "finish-fixture-lease", leaseKey: leased.leaseKey, revision: 1, outcome: { action: "continue", nextAction: "Read the example." },
+      } })).isError).toBe(false);
+      expect((await call("pops_retire_pipeline", retirement)).isError).toBe(true);
+      expect((await call("pops_retire_pipeline", { ...retirement, replacement: "learn-intro-pair" })).structuredContent).toMatchObject({ version: 3 });
+      expect(await prisma.popsTask.findUniqueOrThrow({ where: { id: task.taskId } })).toMatchObject({ recommendedPipelines: ["learn-intro-pair"] });
+      expect((await call("pops_get_pipeline_prompt", { taskId: task.taskId, pipeline: create.slug })).isError).toBe(true);
+      expect((await call("pops_restore_pipeline", { key: "restore-fixture-pipeline", slug: create.slug,
+        baseVersion: 3, restoreVersion: 1, reason: "Restore the original fixture.",
+      })).structuredContent).toMatchObject({ version: 4 });
+      expect((await call("pops_get_pipeline", { slug: create.slug })).structuredContent).toMatchObject({
+        archived: false, selected: { instructions: create.instructions, moduleRefs: [{ slug: save.slug, version: 1 }] },
+      });
     });
 
     it("keeps the consent grant through refresh and does not elevate existing access tokens", async () => {

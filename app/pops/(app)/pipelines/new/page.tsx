@@ -19,6 +19,7 @@ export default async function NewPipelinePage({ searchParams }: { searchParams: 
         {applying ? (
           <>
             <input type="hidden" name="proposalId" value={applying.id} />
+            <input type="hidden" name="proposalRevision" value={applying.revision} />
             <div className="pops-proposal">
               <h3>From an agent proposal</h3>
               {applying.rationale ? <p className="pops-small">{applying.rationale}</p> : null}
@@ -35,6 +36,7 @@ export default async function NewPipelinePage({ searchParams }: { searchParams: 
       {applying ? (
         <form action={reviewProposalAction}>
           <input type="hidden" name="proposalId" value={applying.id} />
+            <input type="hidden" name="proposalRevision" value={applying.revision} />
           <input type="hidden" name="decision" value="reject" />
           <input type="hidden" name="back" value="/pops/pipelines" />
           <button type="submit" className="pops-link-button">Reject this proposal</button>

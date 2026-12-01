@@ -15,6 +15,9 @@ const PERMISSIONS: Record<string, string> = {
   "quiz:read": "Read quiz marks",
   "quiz:write": "Upload quiz papers",
   "proposals:write": "Suggest pipeline and playbook changes for your review",
+  "proposals:manage": "Read, amend, consolidate and withdraw reusable proposals",
+  "pipelines:manage": "Create, update, retire and restore pipelines and manage reusable instruction modules",
+  "playbook:manage": "Update and restore shared playbook guidance",
 };
 
 export default async function AuthorizePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -33,7 +36,7 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
   return (
     <main className="pops-login">
       <h1>Connect to POps</h1>
-      <p><strong>{request.client.name}</strong> is requesting access to your tasks.</p>
+      <p><strong>{request.client.name}</strong> is requesting access to POps.</p>
       <p className="pops-muted">Approve only if you just started this connection in your agent. The client supplies its own name.</p>
       <p>Return address: <code style={{ overflowWrap: "anywhere" }}>{request.redirectUri}</code></p>
       <ul>{CURRENT_AGENT_SCOPES.filter((scope) => request.scopes.includes(scope) && !STANDING_SCOPES.some((standing) => standing === scope)).map((scope) => <li key={scope}>{PERMISSIONS[scope]}</li>)}</ul>

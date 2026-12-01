@@ -1,9 +1,12 @@
 import { ZodError } from "zod";
 import type { AgentPrincipal } from "@/lib/pops/agent-auth";
-import { FOUNDATIONAL_BOUNDARIES, TASK_LIFECYCLE_RULES, type AgentScope } from "@/lib/pops/constants";
-import { createProposal, getCurrentPlaybook, listPipelines } from "@/lib/pops/library";
+import { FOUNDATION_EDIT_NOTICE, FOUNDATIONAL_BOUNDARIES, TASK_LIFECYCLE_RULES, type AgentScope } from "@/lib/pops/constants";
+import { createProposal, getCurrentPlaybook, listPipelines, listPlaybookVersions } from "@/lib/pops/library";
 import { PopsConflictError, PopsForbiddenError, PopsNotFoundError } from "@/lib/pops/errors";
 import { formatZodError, proposalSchema, type ProposalInput } from "@/lib/pops/validation";
+import { workMutation } from "@/lib/pops/lifecycle";
+import { agentAuthor } from "@/lib/pops/library-author";
+import { effectivePlaybook } from "@/lib/pops/instructions";
 import { getPopsDb } from "@/lib/pops/db";
 
 export function requireScope(principal: AgentPrincipal, scope: AgentScope) {
@@ -33,14 +36,34 @@ export const agentOps = {
     if (parsed.taskId || parsed.kind === "playbook_observation") {
       throw new PopsConflictError("Use a task outcome for task-specific work. Proposals are for reusable pipeline or playbook changes.");
     }
-    const { proposal, duplicate } = await createProposal(parsed);
+    if (parsed.supersedes.length) {
+      requireScope(principal, "proposals:manage");
+      if (parsed.supersedes.some((id) => !parsed.supersedesRevisions?.[id])) {
+        throw new PopsConflictError("Supply the revision of each superseded proposal or use pops_consolidate_proposals.");
+      }
+    }
+    const author = agentAuthor(principal);
+    if (parsed.idempotencyKey) {
+      return workMutation({ kind: "agent", id: principal.id }, "proposal-create", parsed.idempotencyKey, parsed, async (tx) => {
+        const { proposal } = await createProposal(parsed, new Date(), author, tx);
+        return { proposalId: proposal.id, status: proposal.status };
+      });
+    }
+    const { proposal, duplicate } = await createProposal(parsed, new Date(), author);
     return { proposalId: proposal.id, status: proposal.status, duplicate };
   },
 
-  async getPlaybook(principal: AgentPrincipal) {
+  async getPlaybook(principal: AgentPrincipal, version?: number) {
     requireScope(principal, "tasks:read");
-    const playbook = await getCurrentPlaybook();
-    return { version: playbook.version, content: playbook.content, taskLifecycle: TASK_LIFECYCLE_RULES, permissionBoundaries: FOUNDATIONAL_BOUNDARIES };
+    const playbook = await getCurrentPlaybook(version);
+    const history = await listPlaybookVersions();
+    return {
+      version: playbook.version, currentVersion: history[0]?.version, content: effectivePlaybook(playbook.content),
+      taskLifecycle: TASK_LIFECYCLE_RULES, permissionBoundaries: FOUNDATIONAL_BOUNDARIES,
+      maintenancePermissions: FOUNDATION_EDIT_NOTICE,
+      history: history.map(({ version, author, actorLabel, credentialId, changeNote, createdAt }) =>
+        ({ version, author, actorLabel, credentialId, changeNote, createdAt })),
+    };
   },
 
   async listPipelines(principal: AgentPrincipal) {
@@ -59,6 +82,7 @@ export const agentOps = {
         version: p.currentVersion,
         instructions: byPipeline.get(p.id)?.instructions ?? "",
         expectedEvidence: byPipeline.get(p.id)?.expectedEvidence ?? "",
+        modules: byPipeline.get(p.id)?.moduleRefs ?? [],
       })),
     };
   },

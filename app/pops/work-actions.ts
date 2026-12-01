@@ -76,7 +76,7 @@ export async function workAction(command: WorkCommand, _state: WorkFormState, fo
       case "run": {
         const slug = optional(form, "pipeline");
         if (slug && !await getPipelineVersion(slug)) throw new PopsNotFoundError("Pipeline");
-        const lease = await claimWork(command.id, command.revision, owner);
+        const lease = await claimWork(command.id, command.revision, owner, new Date(), slug);
         const task = await getWork(command.id);
         if (task.revision !== lease.task.revision) throw new PopsConflictError("The task changed while preparing the prompt. Read its current action.");
         const prompt = await buildWorkPrompt(task, slug, { key: lease.leaseKey, until: lease.leaseUntil });
