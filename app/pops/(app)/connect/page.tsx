@@ -44,9 +44,9 @@ export default async function ConnectPage() {
           </span>
         </li>
         <li>
-          <strong>Copy and paste.</strong>{" "}
+          <strong>Portable task prompt.</strong>{" "}
           <span className="pops-muted">
-            Copy a pipeline prompt into either chat app, then paste the outcome JSON on the task.
+            Give a task prompt to a POps-connected agent and it will save the outcome. Manual JSON import is available if its connection cannot write to POps.
           </span>
         </li>
       </ol>

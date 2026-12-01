@@ -498,7 +498,10 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
     expect(queued).not.toHaveProperty("answers");
     const prompt = await buildWorkPrompt(await getWork(legacy.id), "learn-textbook-anki");
     expect(prompt).toContain("example-card");
-    expect(prompt).toContain("pops_submit_task_outcome");
+    expect(prompt).toContain("write the outcome directly to the POps task before replying");
+    expect(prompt).toContain('Call MCP `pops_submit_task_outcome` yourself');
+    expect(prompt).toContain("If the connection cannot write to POps");
+    expect(prompt).toContain(`taskId: "${legacy.id}"`);
     const removal = { key: "archive-no-more", revision: 1, outcome: { action: "delete", basis: "completed", reason: "Work verified." } };
     await expect(submitWork(legacy.id, removal, actor)).rejects.toThrow(/Verify delivery/);
     await expect(submitWork(legacy.id, { ...removal, outcome: { ...removal.outcome,
