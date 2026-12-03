@@ -18,6 +18,10 @@ import {
 } from "@/lib/pops/maintenance-schema";
 import { amendProposal, consolidateProposals, proposalDetail, searchProposals, withdrawProposal } from "@/lib/pops/proposals";
 
+import { obsidianEnabled } from "@/lib/pops/obsidian-config";
+import { appendDraftReference, readAgentResearch, recordDraftInspection, recordDraftResponse } from "@/lib/pops/obsidian";
+import { answerDraftSchema, ideaResearchSchema, inspectDraftSchema, linkDraftSchema } from "@/lib/pops/obsidian-schema";
+
 const empty = z.strictObject({});
 const task = z.strictObject({ taskId: idSchema });
 const actor = (principal: AgentPrincipal) => ({ kind: "agent" as const, id: principal.id });
@@ -28,7 +32,7 @@ function tool<Schema extends z.ZodType>(
   mutation?: "destructive" | "nondestructive",
 ) {
   return {
-    scope, description, mutation, inputSchema: z.toJSONSchema(schema, { io: "input", target: "draft-7" }),
+    scope, description, mutation, available: () => scope !== "ideas:obsidian" || obsidianEnabled(), inputSchema: z.toJSONSchema(schema, { io: "input", target: "draft-7" }),
     execute: (principal: AgentPrincipal, raw: unknown) => {
       requireScope(principal, scope);
       return run(principal, schema.parse(raw));
@@ -58,6 +62,12 @@ export const workTools = {
   pops_capture_my_idea: tool("ideas:capture", "Capture an idea in My ideas only when the owner explicitly asks. Supply their instruction. Use the experimental collection for your own suggestions.", ideaSchema.extend({
     ownerInstruction: z.string().trim().min(1).max(1000),
   }), (_p, { ownerInstruction: _instruction, ...input }) => addIdea(input, owner), "nondestructive"),
+  pops_get_idea_research: tool("ideas:obsidian", "Read note references for an existing owner idea and optionally one note's latest research. Read a current draft through the local Obsidian reader.", ideaResearchSchema.extend({
+    referenceId: idSchema.optional(), afterQuestionId: idSchema.optional(),
+  }), (_p, input) => readAgentResearch(input)),
+  pops_link_idea_note: tool("ideas:obsidian", "Add a note reference to the exact existing owner idea selected for this manual session. Confirm uncertain matches with the owner.", linkDraftSchema, (p, input) => appendDraftReference(input, p), "nondestructive"),
+  pops_record_draft_inspection: tool("ideas:obsidian", "Record the digest and selected questions from the linked note. Send only anchors and line ranges unless the owner enabled question text. Never send context or draft contents.", inspectDraftSchema, (p, input) => recordDraftInspection(input, p), "nondestructive"),
+  pops_record_draft_response: tool("ideas:obsidian", "Save a research summary, concrete argument, suggested changes and citations for an inspected question on the current draft digest. Existing response history is retained.", answerDraftSchema, (p, input) => recordDraftResponse(input, p, "agent"), "nondestructive"),
   pops_delete_agent_idea: tool("ideas:manage", "Remove an obsolete or redundant idea from the experimental agent collection.", z.strictObject({ ideaId: idSchema }), (p, { ideaId }) => deleteIdea(ideaId, actor(p)), "destructive"),
   pops_propose: tool("proposals:write", "Propose a pipeline change, playbook change or shared standard for multiple named pipelines. Replacing an existing proposal requires maintenance scope and its current revision.", proposalSchema, (p, input) => agentOps.propose(p, input), "nondestructive"),
   pops_list_proposals: tool("proposals:manage", "List reusable recommendations with status, kind and pipeline filters. Defaults to pending. Follow nextCursor.", proposalListSchema, (_p, input) => searchProposals(input)),

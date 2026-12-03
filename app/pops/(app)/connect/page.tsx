@@ -1,3 +1,4 @@
+import { obsidianEnabled } from "@/lib/pops/obsidian-config";
 import { revokeCredentialAction } from "@/app/pops/actions";
 import { NewCredential } from "@/components/pops/NewCredential";
 import { siteBaseUrl } from "@/lib/pops/agent-ops";
@@ -53,7 +54,7 @@ export default async function ConnectPage() {
 
       <h2>Agent credentials</h2>
       <p className="pops-muted">OAuth connections appear here after you connect. Create a bearer credential below for scripts, coding agents, or OpenAPI actions.</p>
-      <NewCredential scopes={CURRENT_AGENT_SCOPES} />
+      <NewCredential scopes={CURRENT_AGENT_SCOPES.filter((scope) => scope !== "ideas:obsidian" || obsidianEnabled())} />
       {credentials.length ? (
         <table className="pops-table" style={{ marginTop: 16 }}>
           <thead>

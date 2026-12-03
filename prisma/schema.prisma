@@ -489,9 +489,72 @@ model PopsIdea {
   source     PopsIdeaSource
   projectId  String?
   project    PopsProject?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  draftReferences PopsDraftReference[]
 
   @@unique([source, titleKey])
   @@index([projectId])
+}
+
+enum PopsDraftRelationship {
+  draft
+  research
+  quote
+}
+
+enum PopsDraftResponseKind {
+  suggested
+  answered
+}
+
+model PopsDraftReference {
+  id               String   @id @default(cuid())
+  ideaId           String
+  idea             PopsIdea @relation(fields: [ideaId], references: [id], onDelete: Cascade)
+  vaultId          String
+  path             String
+  title            String
+  relationship     PopsDraftRelationship
+  keepQuestionText Boolean  @default(false)
+  revision         Int      @default(0)
+  sha256           String?
+  inspectedAt      DateTime?
+  questions        PopsDraftQuestion[]
+
+  @@unique([ideaId, vaultId, path])
+}
+
+model PopsDraftQuestion {
+  id          String @id @default(cuid())
+  referenceId String
+  reference   PopsDraftReference @relation(fields: [referenceId], references: [id], onDelete: Cascade)
+  anchor      String
+  text        String?
+  lineStart   Int
+  lineEnd     Int
+  sha256      String
+  dismissed   Boolean @default(false)
+  revision    Int     @default(0)
+  responses   PopsDraftResponse[]
+
+  @@unique([referenceId, anchor])
+}
+
+model PopsDraftResponse {
+  id         String @id @default(cuid())
+  questionId String
+  question   PopsDraftQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  revision   Int
+  sha256     String
+  kind       PopsDraftResponseKind
+  summary    String
+  argument   String
+  suggestion String
+  sources    Json
+  authorId   String
+  authorName String
+  createdAt  DateTime @default(now())
+
+  @@unique([questionId, revision])
 }
 
 model PopsPreferences {
