@@ -1,3 +1,4 @@
+import { obsidianEnabled } from "@/lib/pops/obsidian-config";
 import Link from "next/link";
 import { requireOwner } from "@/lib/pops/session";
 import { OAuthError, validateAuthorizationRequest } from "@/lib/pops/oauth";
@@ -12,6 +13,7 @@ const PERMISSIONS: Record<string, string> = {
   "tasks:manage": "Create necessary tasks and update, ask, consolidate or permanently delete tasks",
   "ideas:capture": "Capture an idea in My ideas when you explicitly ask the agent",
   "ideas:manage": "Add and remove experimental agent ideas",
+  "ideas:obsidian": "Read and add local Obsidian references and research to existing owner ideas",
   "quiz:read": "Read quiz marks",
   "quiz:write": "Upload quiz papers",
   "proposals:write": "Suggest pipeline and playbook changes for your review",
@@ -42,7 +44,7 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
       <ul>{CURRENT_AGENT_SCOPES.filter((scope) => request.scopes.includes(scope) && !STANDING_SCOPES.some((standing) => standing === scope)).map((scope) => <li key={scope}>{PERMISSIONS[scope]}</li>)}</ul>
       <p className="pops-muted">Grant standing permissions only to a trusted agent. Revoke access from Connect.</p>
       <form action={consentAction.bind(null, query)}>
-        {STANDING_SCOPES.filter((scope) => request.canAddStandingScopes || request.scopes.includes(scope)).map((scope) => (
+        {STANDING_SCOPES.filter((scope) => (scope !== "ideas:obsidian" || obsidianEnabled()) && (request.canAddStandingScopes || request.scopes.includes(scope))).map((scope) => (
           <label className="pops-check" key={scope}>
             <input type="checkbox" name="standing" value={scope} /> {PERMISSIONS[scope]}
           </label>

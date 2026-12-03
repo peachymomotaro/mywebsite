@@ -1,5 +1,7 @@
 # POps
 
+For local research on Obsidian drafts linked to existing ideas, see [POps ↔ Obsidian](POPS-OBSIDIAN.md).
+
 Your turn shows the questions you can answer. Agent queue shows the next action on each agent task. Projects group work and ideas under Work, Learn, Writing, Experiments and Personal. Standalone tasks need only a workspace. Ideas do not enter either queue until you turn one into a task.
 
 ## Work with an agent
