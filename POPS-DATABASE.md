@@ -7,7 +7,7 @@ POps uses `POPS_DATABASE_URL`. The website's `DATABASE_URL` remains the ReadingR
 Link the repository to the POps Neon production branch and apply the Postgres service. Use an isolated checkout for these commands so Neon can write its environment file there.
 
 ```sh
-neon init -y --org-id org-rough-haze-52880221 --project-id quiet-flower-10473383 --branch production --services postgres
+neon init -y --org-id "$NEON_ORG_ID" --project-id "$NEON_PROJECT_ID" --branch production --services postgres
 neon deploy
 ```
 
@@ -19,6 +19,7 @@ For migration commands, set `POPS_SOURCE_DATABASE_URL` to the original ReadingRi
 node scripts/pops-database.mjs schema
 node scripts/pops-database.mjs check
 node scripts/pops-database.mjs snapshot
+node scripts/pops-database.mjs verify
 ```
 
 The snapshot copies existing POps data with stable IDs, references, and credential hashes. It verifies row counts and contents before committing. It copies only POps counters from the shared rate-limit table. The original stays available during this step. Add future POps migrations under `prisma/pops-migrations`.

@@ -299,9 +299,24 @@ async function copy(from, to, snapshot) {
   });
 }
 
+async function verifySnapshot(to) {
+  await withClient(to, async (target) => {
+    await target.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const names = await targetTables(target);
+    const { rows: [snapshot] } = await target.query(`SELECT fingerprints FROM public.${copyTable} WHERE id = 1`);
+    if (!snapshot || Object.keys(snapshot.fingerprints).length !== names.length ||
+        !sameDigests(snapshot.fingerprints, await digests(target, names), names)) {
+      throw new Error("The destination no longer matches its initial snapshot.");
+    }
+    await target.query("COMMIT");
+    console.log(`Verified the saved snapshot across ${names.length} destination tables.`);
+  });
+}
+
 async function main() {
   const operation = process.argv[2];
   if (operation === "schema") return schema(directUrl("POPS_DATABASE_URL"));
+  if (operation === "verify") return verifySnapshot(directUrl("POPS_DATABASE_URL"));
   if (["check", "snapshot", "copy"].includes(operation)) {
     const from = directUrl("POPS_SOURCE_DATABASE_URL");
     const to = directUrl("POPS_DATABASE_URL");
@@ -310,7 +325,7 @@ async function main() {
   if (operation === "fence" || operation === "unfence") {
     return setSourceFence(directUrl("POPS_SOURCE_DATABASE_URL"), operation === "fence");
   }
-  throw new Error("Use schema, check, snapshot, fence, copy, or unfence.");
+  throw new Error("Use schema, check, snapshot, verify, fence, copy, or unfence.");
 }
 
 main().catch((error) => {
