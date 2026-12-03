@@ -91,6 +91,7 @@ export const AGENT_SCOPES = [
   "tasks:manage",
   "ideas:manage",
   "ideas:capture",
+  "ideas:obsidian",
   "runs:write",
   "decisions:write",
   "feedback:write",
@@ -103,7 +104,7 @@ export const AGENT_SCOPES = [
 ] as const;
 
 export const STANDING_SCOPES = [
-  "tasks:manage", "ideas:manage", "ideas:capture", "proposals:manage", "pipelines:manage", "playbook:manage",
+  "tasks:manage", "ideas:manage", "ideas:capture", "ideas:obsidian", "proposals:manage", "pipelines:manage", "playbook:manage",
 ] as const;
 
 export const FOUNDATION_EDIT_NOTICE =

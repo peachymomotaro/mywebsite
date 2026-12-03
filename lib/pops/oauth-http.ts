@@ -1,4 +1,5 @@
 import { OAuthError } from "@/lib/pops/oauth";
+import { getPopsDb } from "@/lib/pops/db";
 import { consumeRateLimit } from "@/lib/reading-river/rate-limit";
 
 export const oauthHeaders = { "Cache-Control": "no-store", Pragma: "no-cache" };
@@ -10,7 +11,7 @@ export function oauthErrorResponse(error: unknown) {
 
 export async function oauthRateLimit(request: Request, name: string, limit: number) {
   const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-real-ip") || "unknown";
-  const result = await consumeRateLimit({ name: `pops_oauth_${name}`, key: ip, limit, windowMs: 60 * 60_000 });
+  const result = await consumeRateLimit({ name: `pops_oauth_${name}`, key: ip, limit, windowMs: 60 * 60_000 }, getPopsDb);
   return result.allowed ? null : Response.json({ error: "temporarily_unavailable" }, { status: 429, headers: { ...oauthHeaders, "Retry-After": "3600" } });
 }
 

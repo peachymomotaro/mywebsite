@@ -1,3 +1,4 @@
+import { obsidianEnabled } from "@/lib/pops/obsidian-config";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { workAction } from "@/app/pops/work-actions";
@@ -32,7 +33,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
       const collection = ideas.filter((idea) => idea.source === source);
       return collection.length > 0 && <section key={source}>
         <h2>{source === "owner" ? "My ideas" : "Agent ideas — experimental"}</h2>
-        <ul className="pops-work-list">{collection.map((idea) => <li key={idea.id}><Link href={`/pops/ideas#${idea.id}`}>{idea.title}</Link></li>)}</ul>
+        <ul className="pops-work-list">{collection.map((idea) => <li key={idea.id}><Link href={source === "owner" && obsidianEnabled() ? `/pops/ideas/${idea.id}` : `/pops/ideas#${idea.id}`}>{idea.title}</Link></li>)}</ul>
       </section>;
     })}
   </>;

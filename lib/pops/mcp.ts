@@ -7,7 +7,7 @@ type JsonRpcRequest = { jsonrpc: "2.0"; id?: string | number | null; method: str
 const retired = new Set(["pops_record_agent_run", "pops_set_task_status", "pops_create_decision", "pops_move_task", "pops_get_task_brief", "pops_relay_feedback"]);
 
 function discover(principal: AgentPrincipal) {
-  return Object.entries(workTools).filter(([, tool]) => principal.scopes.includes(tool.scope)).map(([name, tool]) => ({
+  return Object.entries(workTools).filter(([, tool]) => tool.available() && principal.scopes.includes(tool.scope)).map(([name, tool]) => ({
     name, description: tool.description, inputSchema: tool.inputSchema,
     annotations: tool.mutation
       ? { readOnlyHint: false, destructiveHint: tool.mutation === "destructive" }
@@ -52,7 +52,7 @@ export async function handleMcpMessage(principal: AgentPrincipal, message: JsonR
           return rpcResult(message.id, { content: [{ type: "text", text: "This POps v1 tool is retired. Refresh the connector and grant tasks:manage to use pops_submit_task_outcome." }], isError: true });
         }
         const tool = findWorkTool(name);
-        if (!tool) return rpcError(message.id, -32602, `Unknown tool: ${name}`);
+        if (!tool?.available()) return rpcError(message.id, -32602, `Unknown tool: ${name}`);
         const result = await tool.execute(principal, args);
         return rpcResult(message.id, { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], structuredContent: result, isError: false });
       } catch (error) {

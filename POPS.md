@@ -1,5 +1,7 @@
 # POps
 
+See [POps database cutover](POPS-DATABASE.md) for dedicated database setup and migration. Use [POps ↔ Obsidian](POPS-OBSIDIAN.md) to connect a Mac writing folder.
+
 Your turn shows the questions you can answer. Agent queue shows the next action on each agent task. Projects group work and ideas under Work, Learn, Writing, Experiments and Personal. Standalone tasks need only a workspace. Ideas do not enter either queue until you turn one into a task.
 
 ## Work with an agent

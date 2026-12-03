@@ -53,10 +53,10 @@ export async function consumeRateLimit({
   limit: number;
   windowMs: number;
   now?: Date;
-}): Promise<RateLimitResult> {
+}, getDb = getPrismaClient): Promise<RateLimitResult> {
   const windowStart = getWindowStart(now, windowMs);
   const hashedKey = hashRateLimitKey(key);
-  const prisma = getPrismaClient();
+  const prisma = getDb();
   const rateLimitBucket = (prisma as ReturnType<typeof getPrismaClient> & {
     rateLimitBucket?: {
       upsert: (args: unknown) => Promise<{ count: number }>;
