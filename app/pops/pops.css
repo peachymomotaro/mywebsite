@@ -313,3 +313,25 @@
 .pops-work-prompt pre, .pops-legacy-evidence { white-space: pre-wrap; overflow-wrap: anywhere; }
 .pops-work-add { margin-bottom: 24px; }
 .pops :is(a, button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* Calendar: the existing POps typography and hairlines, without extra panels. */
+.pops input[type="date"] {
+  font: inherit; font-size: 0.95rem; color: var(--text); background: var(--bg-elevated);
+  border: var(--pops-rule); border-radius: 6px; padding: 6px 10px; max-width: 100%;
+}
+.pops-calendar-nav { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 24px 0 12px; }
+.pops .pops-calendar-nav h2 { margin: 0; }
+.pops-calendar-grid { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 20px; }
+.pops-calendar-grid th { text-align: left; font-size: 0.86rem; color: var(--muted); font-weight: 400; padding: 4px; }
+.pops-calendar-grid td { border: var(--pops-rule); vertical-align: top; height: 85px; padding: 5px; overflow-wrap: anywhere; font-size: 0.86rem; }
+.pops-calendar-grid time[aria-current="date"] { font-weight: 700; text-decoration: underline; }
+.pops-calendar-grid ul, .pops-calendar-agenda ul { list-style: none; padding: 0; margin: 4px 0; }
+.pops-calendar-grid li { margin: 6px 0; line-height: 1.35; }
+.pops-calendar-grid li .pops-meta { display: block; font-size: 0.78rem; }
+.pops-calendar-agenda { display: none; }
+@media (max-width: 600px) {
+  .pops-calendar-grid { display: none; }
+  .pops-calendar-agenda { display: block; margin: 16px 0; }
+  .pops-calendar-agenda section { border-top: var(--pops-rule); padding: 12px 0; }
+  .pops-calendar-agenda li { margin: 6px 0; }
+}
