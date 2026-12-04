@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { upcomingTasks } from "@/lib/pops/calendar";
 import type { AgentPrincipal } from "@/lib/pops/agent-auth";
 import { agentOps, requireScope } from "@/lib/pops/agent-ops";
 import type { AgentScope } from "@/lib/pops/constants";
@@ -42,6 +43,7 @@ function tool<Schema extends z.ZodType>(
 
 export const workTools = {
   pops_list_tasks: tool("tasks:read", "List outstanding tasks by turn, workspace or project. Use turn legacy only to reconcile pre-v2 data. Follow nextCursor.", taskFilterSchema, (_p, input) => listWork(input)),
+  pops_list_upcoming_tasks: tool("tasks:read", "List outstanding dated tasks starting or due within the next N days, including unresolved past dates. Use for reminders; do not notify on undated tasks.", z.strictObject({ days: z.number().int().min(0).max(90).default(7) }), (_p, { days }) => upcomingTasks(days)),
   pops_get_task: tool("tasks:read", "Read the task's current turn, revision, action, prior answers and evidence.", task, (_p, { taskId }) => getWork(taskId)),
   pops_list_projects: tool("tasks:read", "Read POps projects and their linked repositories.", empty, async () => ({ projects: await listProjects() })),
   pops_list_ideas: tool("tasks:read", "Read personal or experimental agent ideas. Ideas are separate from task work.", z.strictObject({

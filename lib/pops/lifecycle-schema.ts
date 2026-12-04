@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nullableDateSchema, datesInOrder } from "@/lib/pops/task-dates";
 import { workspaceSchema, ankiCardSchema } from "@/lib/pops/validation";
 
 const required = (max: number) => z.string().trim().min(1).max(max);
@@ -34,15 +35,17 @@ export const createWorkSchema = z.strictObject({
   key, title: required(200), description: details, completionCondition: required(1000),
   workspace: workspaceSchema.optional(), projectId: idSchema.optional(), originTaskId: idSchema.optional(),
   reason: required(600).optional(),
+  startDate: nullableDateSchema, dueDate: nullableDateSchema,
   evidence: evidenceSchema.default([]),
   initial: z.discriminatedUnion("turn", [
     z.strictObject({ turn: z.literal("agent"), nextAction }),
     z.strictObject({ turn: z.literal("human"), question: questionSchema }),
   ]),
-});
+}).refine((value) => datesInOrder(value.startDate, value.dueDate), "Start date must not be after the due date.");
 
 export const editWorkSchema = z.strictObject({
   key, revision, title: required(200).optional(), description: details.optional(),
+  startDate: nullableDateSchema, dueDate: nullableDateSchema,
   completionCondition: required(1000).optional(), projectId: idSchema.nullable().optional(),
   evidence: evidenceSchema.optional(), autoPrUrl: httpUrl.nullable().optional(),
 }).refine(({ key: _key, revision: _revision, ...values }) => Object.keys(values).length > 0, "Supply a task change.");

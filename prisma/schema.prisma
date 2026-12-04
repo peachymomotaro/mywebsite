@@ -614,6 +614,8 @@ model PopsTask {
   leaseUntil            DateTime?
   autoAttempts          Int            @default(0)
   retryAfter            DateTime?
+  startDate             DateTime?      @db.Date
+  dueDate               DateTime?      @db.Date
 
   history   PopsHistoryEntry[]
   runs      PopsAgentRun[]
