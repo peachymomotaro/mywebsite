@@ -5,19 +5,15 @@ import { usePathname } from "next/navigation";
 import ThemeToggle from "@/components/ThemeToggle";
 
 const PRIMARY = [
-  { href: "/pops", label: "Everything" },
-  { href: "/pops/learn", label: "Learn" },
-  { href: "/pops/writing", label: "Writing" },
-  { href: "/pops/experiments", label: "Experiments" },
-  { href: "/pops/work", label: "Work" },
-  { href: "/pops/personal", label: "Personal" },
+  { href: "/pops", label: "Your turn" },
+  { href: "/pops/agent-queue", label: "Agent queue" },
+  { href: "/pops/projects", label: "Projects" },
+  { href: "/pops/ideas", label: "Ideas" },
 ];
 
 const SECONDARY = [
   { href: "/pops/quiz", label: "Quiz" },
-  { href: "/pops/pipelines", label: "Pipelines" },
-  { href: "/pops/playbook", label: "Playbook" },
-  { href: "/pops/connect", label: "Connect" },
+  { href: "/pops/settings", label: "Settings" },
 ];
 
 export function PopsNav() {

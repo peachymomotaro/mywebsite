@@ -2,6 +2,7 @@
 
 import { useActionState } from "react";
 import { createCredentialAction, type CredentialState } from "@/app/pops/actions";
+import { STANDING_SCOPES } from "@/lib/pops/constants";
 import { CopyButton } from "@/components/pops/CopyButton";
 
 export function NewCredential({ scopes }: { scopes: readonly string[] }) {
@@ -17,7 +18,7 @@ export function NewCredential({ scopes }: { scopes: readonly string[] }) {
         <div>
           {scopes.map((scope) => (
             <label key={scope} className="pops-check pops-check--inline pops-small">
-              <input type="checkbox" name="scopes" value={scope} defaultChecked /> <code>{scope}</code>
+              <input type="checkbox" name="scopes" value={scope} defaultChecked={!STANDING_SCOPES.some((standing) => standing === scope)} /> <code>{scope}</code>
             </label>
           ))}
         </div>

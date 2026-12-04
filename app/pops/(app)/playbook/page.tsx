@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { reviewProposalAction, savePlaybookAction } from "@/app/pops/actions";
-import { FOUNDATIONAL_BOUNDARIES } from "@/lib/pops/constants";
+import { FOUNDATION_EDIT_NOTICE, FOUNDATIONAL_BOUNDARIES, TASK_LIFECYCLE_RULES } from "@/lib/pops/constants";
+import { effectivePlaybook } from "@/lib/pops/instructions";
 import { formatDateTime } from "@/lib/pops/format";
 import { getCurrentPlaybook, getProposal, listPlaybookVersions, listProposals } from "@/lib/pops/library";
 
@@ -22,7 +23,7 @@ export default async function PlaybookPage({ searchParams }: { searchParams: Pro
         <h1>Playbook</h1>
         {!editing ? <Link href="/pops/playbook?edit=1">Edit</Link> : null}
       </div>
-      <p className="pops-lede">Shared instructions included in every prompt. Agents can suggest changes; only you can apply them.</p>
+      <p className="pops-lede">Shared instructions included in every prompt. Trusted agents can maintain this guidance with the playbook scope.</p>
       {error ? <p className="pops-notice pops-error" role="alert">{error}</p> : null}
       {proposals.length && !editing ? (
         <section>
@@ -35,14 +36,17 @@ export default async function PlaybookPage({ searchParams }: { searchParams: Pro
             {p.rationale ? <p className="pops-small pops-muted">{p.rationale}</p> : null}
             <div className="pops-actions">
               <Link href={`/pops/playbook?proposal=${p.id}`}>Apply in editor</Link>
+              <Link href={`/pops/pipelines?history=${p.id}#proposal-history`}>Proposal history</Link>
               <form action={reviewProposalAction}>
                 <input type="hidden" name="proposalId" value={p.id} />
+                <input type="hidden" name="proposalRevision" value={p.revision} />
                 <input type="hidden" name="decision" value="accept" />
                 <input type="hidden" name="reviewNote" value="Noted without changing the playbook" />
                 <button type="submit" className="pops-link-button">Mark noted</button>
               </form>
               <form action={reviewProposalAction}>
                 <input type="hidden" name="proposalId" value={p.id} />
+                <input type="hidden" name="proposalRevision" value={p.revision} />
                 <input type="hidden" name="decision" value="reject" />
                 <button type="submit" className="pops-link-button">Reject</button>
               </form>
@@ -58,6 +62,7 @@ export default async function PlaybookPage({ searchParams }: { searchParams: Pro
           {applying ? (
             <div className="pops-proposal">
               <input type="hidden" name="proposalId" value={applying.id} />
+              <input type="hidden" name="proposalRevision" value={applying.revision} />
               <h3>Applying: {applying.title}</h3>
               {applying.rationale ? <p className="pops-small">{applying.rationale}</p> : null}
               <div className="pops-pre">{applying.body}</div>
@@ -75,14 +80,19 @@ export default async function PlaybookPage({ searchParams }: { searchParams: Pro
         </form>
       ) : (
         <>
-          <div className="pops-pre">{current.content}</div>
+          <div className="pops-pre">{effectivePlaybook(current.content)}</div>
         </>
       )}
 
       <details className="pops-more" style={{ marginTop: 32 }}>
+        <summary>Task rules that apply to every workflow</summary>
+        <ul>{TASK_LIFECYCLE_RULES.map((rule) => <li key={rule}>{rule}</li>)}</ul>
+      </details>
+      <details className="pops-more">
         <summary>Permission boundaries that always apply ({FOUNDATIONAL_BOUNDARIES.length})</summary>
         <div className="pops-boundaries">
           <p className="pops-small pops-muted">Set in code and placed after the playbook in every prompt, so playbook edits cannot weaken them.</p>
+          <p>{FOUNDATION_EDIT_NOTICE}</p>
           <ul>{FOUNDATIONAL_BOUNDARIES.map((b) => <li key={b}>{b}</li>)}</ul>
         </div>
       </details>
@@ -95,10 +105,18 @@ export default async function PlaybookPage({ searchParams }: { searchParams: Pro
                 <summary>
                   <span className="pops-when">v{v.version}</span>
                   <span className="pops-summary">
-                    {v.changeNote}{v.proposalId ? " (from an agent suggestion)" : ""} <span className="pops-meta">{formatDateTime(v.createdAt)}</span>
+                    {v.changeNote} · {v.actorLabel ?? v.author}{v.proposalId ? " (from an agent suggestion)" : ""} <span className="pops-meta">{formatDateTime(v.createdAt)}</span>
                   </span>
                 </summary>
-                <div className="pops-entry-body"><div className="pops-pre">{v.content}</div></div>
+                <div className="pops-entry-body">
+                  <div className="pops-pre">{v.content}</div>
+                  {v.version !== current.version && <form action={savePlaybookAction}>
+                    <input type="hidden" name="baseVersion" value={current.version} />
+                    <input type="hidden" name="restoreVersion" value={v.version} />
+                    <label>Reason <input name="changeNote" required maxLength={800} /></label>
+                    <button type="submit" className="pops-secondary">Restore version {v.version}</button>
+                  </form>}
+                </div>
               </details>
             </li>
           ))}

@@ -10,6 +10,18 @@ const deletionSql = readFileSync(path.join(__dirname, "../../prisma/migrations/2
 const checklistSql = readFileSync(path.join(__dirname, "../../prisma/migrations/20261113150000_pops_personal_checklist/migration.sql"), "utf8");
 
 describe("POps migration safety", () => {
+  it("adds the v2 turn invariant and changes only POps objects without deleting rows", () => {
+    const migration = readFileSync(path.join(__dirname, "../../prisma/migrations/20261130120000_pops_v2/migration.sql"), "utf8")
+      .replace(/^--.*$/gm, "");
+    for (const statement of migration.split(";").map((item) => item.trim()).filter(Boolean)) {
+      expect(statement).toMatch(/^(?:BEGIN|COMMIT)$|"(?:Pops)[^"]+"/);
+    }
+    expect(migration).not.toMatch(/\b(?:DELETE\s+FROM|TRUNCATE|DROP\s+TABLE|DROP\s+COLUMN)\b/i);
+    expect(migration).toContain('"PopsTask_turn_action_check"');
+    expect(migration).not.toContain('"PopsPipelineVersion_append_only"');
+    expect(migration).not.toContain('"PopsPlaybookVersion_append_only"');
+  });
+
   it("only creates or alters POps objects", () => {
     const statements = sql.split(";").map((s) => s.trim()).filter((s) => s && !s.startsWith("--"));
     for (const statement of statements) {

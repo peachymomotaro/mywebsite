@@ -376,6 +376,7 @@ enum PopsProposalKind {
   playbook_change
   pipeline_change
   new_pipeline
+  shared_standard
 }
 
 enum PopsProposalStatus {
@@ -383,6 +384,7 @@ enum PopsProposalStatus {
   accepted
   rejected
   superseded
+  withdrawn
 }
 
 model PopsSession {
@@ -451,8 +453,123 @@ model PopsOAuthToken {
   refreshHash    String   @unique
   expiresAt      DateTime
   rotatedAt      DateTime?
+  scopes         String[] @default([])
 
   @@index([grantId])
+}
+
+enum PopsTurn {
+  agent
+  human
+}
+
+enum PopsIdeaSource {
+  owner
+  agent
+}
+
+model PopsProject {
+  id           String        @id @default(cuid())
+  workspace    PopsWorkspace
+  name         String
+  nameKey      String
+  description  String        @default("")
+  repositories String[]      @default([])
+  tasks        PopsTask[]
+  ideas        PopsIdea[]
+
+  @@unique([workspace, nameKey])
+}
+
+model PopsIdea {
+  id         String        @id @default(cuid())
+  title      String
+  titleKey   String
+  notes      String        @default("")
+  source     PopsIdeaSource
+  projectId  String?
+  project    PopsProject?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  draftReferences PopsDraftReference[]
+
+  @@unique([source, titleKey])
+  @@index([projectId])
+}
+
+enum PopsDraftRelationship {
+  draft
+  research
+  quote
+}
+
+enum PopsDraftResponseKind {
+  suggested
+  answered
+}
+
+model PopsDraftReference {
+  id               String   @id @default(cuid())
+  ideaId           String
+  idea             PopsIdea @relation(fields: [ideaId], references: [id], onDelete: Cascade)
+  vaultId          String
+  path             String
+  title            String
+  relationship     PopsDraftRelationship
+  keepQuestionText Boolean  @default(false)
+  revision         Int      @default(0)
+  sha256           String?
+  inspectedAt      DateTime?
+  questions        PopsDraftQuestion[]
+
+  @@unique([ideaId, vaultId, path])
+}
+
+model PopsDraftQuestion {
+  id          String @id @default(cuid())
+  referenceId String
+  reference   PopsDraftReference @relation(fields: [referenceId], references: [id], onDelete: Cascade)
+  anchor      String
+  text        String?
+  lineStart   Int
+  lineEnd     Int
+  sha256      String
+  dismissed   Boolean @default(false)
+  revision    Int     @default(0)
+  responses   PopsDraftResponse[]
+
+  @@unique([referenceId, anchor])
+}
+
+model PopsDraftResponse {
+  id         String @id @default(cuid())
+  questionId String
+  question   PopsDraftQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  revision   Int
+  sha256     String
+  kind       PopsDraftResponseKind
+  summary    String
+  argument   String
+  suggestion String
+  sources    Json
+  authorId   String
+  authorName String
+  createdAt  DateTime @default(now())
+
+  @@unique([questionId, revision])
+}
+
+model PopsPreferences {
+  id             Int @id
+  agentIdeas     Boolean @default(false)
+  autoGitHub     Boolean @default(false)
+}
+
+model PopsMutationReceipt {
+  key       String   @id
+  digest    String
+  result    Json
+  expiresAt DateTime
+
+  @@index([expiresAt])
 }
 
 model PopsTask {
@@ -479,6 +596,25 @@ model PopsTask {
   archivedAt            DateTime?
   deletedAt             DateTime?
 
+  // A null turn identifies pre-v2 content pending reconciliation.
+  turn                  PopsTurn?
+  revision              Int            @default(0)
+  objectiveKey          String?
+  completionCondition   String?
+  nextAction            String?
+  question              Json?
+  answers               Json           @default("[]")
+  evidence              Json           @default("[]")
+  deliverables          Json           @default("[]")
+  summary               String         @default("")
+  projectId             String?
+  project               PopsProject?   @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  autoPrUrl             String?
+  leaseKey              String?
+  leaseUntil            DateTime?
+  autoAttempts          Int            @default(0)
+  retryAfter            DateTime?
+
   history   PopsHistoryEntry[]
   runs      PopsAgentRun[]
   decisions PopsDecision[]
@@ -486,6 +622,8 @@ model PopsTask {
   linksTo   PopsTaskLink[]     @relation("PopsLinkTo")
   proposals PopsProposal[]
 
+  @@index([turn, projectId])
+  @@index([turn, retryAfter])
   @@index([workspace, status])
   @@index([status, lastHumanEngagementAt])
   @@index([parentId])
@@ -603,6 +741,10 @@ model PopsPipelineVersion {
   version      Int
   instructions String
   expectedEvidence String   @default("")
+  moduleRefs       Json     @default("[]")
+  snapshot         Json?
+  credentialId     String?
+  actorLabel       String?
   changeNote   String       @default("")
   author       PopsActor    @default(human)
   createdAt    DateTime     @default(now())
@@ -617,7 +759,30 @@ model PopsPlaybookVersion {
   changeNote String    @default("")
   author     PopsActor @default(human)
   proposalId String?
+  credentialId String?
+  actorLabel String?
   createdAt  DateTime  @default(now())
+}
+
+model PopsInstructionModule {
+  slug           String @id
+  currentVersion Int    @default(1)
+  versions PopsInstructionModuleVersion[]
+}
+
+model PopsInstructionModuleVersion {
+  moduleSlug   String
+  module       PopsInstructionModule @relation(fields: [moduleSlug], references: [slug], onDelete: Restrict)
+  version      Int
+  title        String
+  content      String
+  changeNote   String
+  author       PopsActor
+  credentialId String?
+  actorLabel   String?
+  createdAt    DateTime @default(now())
+
+  @@id([moduleSlug, version])
 }
 
 model PopsProposal {
@@ -627,7 +792,7 @@ model PopsProposal {
   pipelineId   String?
   pipeline     PopsPipeline?      @relation(fields: [pipelineId], references: [id], onDelete: SetNull)
   taskId       String?
-  task         PopsTask?          @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  task         PopsTask?          @relation(fields: [taskId], references: [id], onDelete: Cascade)
   runId        String?
   title        String
   body         String
@@ -635,12 +800,30 @@ model PopsProposal {
   reviewNote   String             @default("")
   supersededById String?
   baseVersion  Int?
+  revision     Int @default(1)
+  affectedPipelineIds String[] @default([])
+  revisions    PopsProposalRevision[]
   dedupeKey    String?            @unique
   createdAt    DateTime           @default(now())
   reviewedAt   DateTime?
 
   @@index([status, kind])
   @@index([supersededById])
+}
+
+model PopsProposalRevision {
+  proposalId   String
+  proposal     PopsProposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  revision     Int
+  action       String
+  snapshot     Json
+  reason       String
+  author       PopsActor?
+  credentialId String?
+  actorLabel   String?
+  createdAt    DateTime @default(now())
+
+  @@id([proposalId, revision])
 }
 
 // ---------------------------------------------------------------------------

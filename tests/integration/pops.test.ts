@@ -1,7 +1,11 @@
 // @vitest-environment node
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
-import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -40,47 +44,31 @@ import * as oauthRegisterRoute from "@/app/api/pops/oauth/register/route";
 import * as oauthRevokeRoute from "@/app/api/pops/oauth/revoke/route";
 import * as oauthMetadataRoute from "@/app/.well-known/oauth-protected-resource/api/pops/mcp/route";
 import { createPopsSession, revokePopsSession, validatePopsSession } from "@/lib/pops/auth";
-import { loadPromptContext, loadPromptPipeline } from "@/lib/pops/context";
-import {
-  createPipeline,
-  createProposal,
-  deletePipeline,
-  ensurePopsDefaults,
-  getCurrentPlaybook,
-  getPipeline,
-  getPipelineStats,
-  listPipelines,
-  rankPipelinesForTask,
-  savePipelineVersion,
-  savePlaybookVersion,
-} from "@/lib/pops/library";
-import { buildPipelinePrompt } from "@/lib/pops/prompt";
-import type { AgentRunInput } from "@/lib/pops/validation";
-import { answerDecision, recordAgentRun, recordRunFeedback } from "@/lib/pops/runs";
-import {
-  createTask,
-  deleteTask,
-  getTaskDetail,
-  listTasks,
-  getResurfacingCandidates,
-  keepTask,
-  setTaskStatus,
-  snoozeTask,
-  updateTask,
-} from "@/lib/pops/tasks";
-import { createTaskAction, deleteTaskAction, deletePipelineAction, importReportAction, setStatusAction } from "@/app/pops/actions";
-import * as tasksRoute from "@/app/api/pops/v1/tasks/route";
-import * as taskRoute from "@/app/api/pops/v1/tasks/[taskId]/route";
-import * as taskStatusRoute from "@/app/api/pops/v1/tasks/[taskId]/status/route";
-import * as runsRoute from "@/app/api/pops/v1/tasks/[taskId]/runs/route";
-import * as decisionsRoute from "@/app/api/pops/v1/tasks/[taskId]/decisions/route";
-import * as feedbackRoute from "@/app/api/pops/v1/runs/[runId]/feedback/route";
+import { createPipeline, createProposal, deletePipeline, ensurePopsDefaults, getCurrentPlaybook, getPipeline,
+  getPipelineVersion, listPipelines, savePipelineVersion, savePlaybookVersion } from "@/lib/pops/library";
+import { deletePipelineAction } from "@/app/pops/actions";
+import { obsidianOwnerAction } from "@/app/pops/obsidian-actions";
+import { GET as exportResearch } from "@/app/pops/(app)/ideas/[id]/export/route";
+import { workAction } from "@/app/pops/work-actions";
+import { answerWork, createWork, editWork, getWork, listWork, owner, submitWork } from "@/lib/pops/lifecycle";
+import { addIdea, listIdeas, reclassifyWork, saveProject, updatePreferences } from "@/lib/pops/projects-ideas";
+import { runAutomaticWork } from "@/lib/pops/automatic-work";
+import { buildWorkPrompt } from "@/lib/pops/work-prompt";
 import * as proposalsRoute from "@/app/api/pops/v1/proposals/route";
-import * as promptRoute from "@/app/api/pops/v1/tasks/[taskId]/prompt/route";
+import * as legacyRoute from "@/app/api/pops/v1/tasks/route";
+import * as restRoute from "@/app/api/pops/v2/[...operation]/route";
 import * as mcpRoute from "@/app/api/pops/mcp/route";
+import * as quizPapersRoute from "@/app/api/pops/v1/quiz/papers/route";
+import * as quizMarksRoute from "@/app/api/pops/v1/quiz/marks/route";
 
 const DAY = 24 * 60 * 60 * 1000;
 const POPS_TABLES = [
+  "PopsInstructionModule",
+  "PopsMutationReceipt",
+  "PopsPreferences",
+  "PopsIdea",
+  "PopsProject",
+  "PopsQuizPaper",
   "PopsOAuthClient",
   "PopsOAuthCode",
   "PopsOAuthGrant",
@@ -112,23 +100,7 @@ function api(path: string, init: { method?: string; body?: unknown; auth?: strin
   });
 }
 
-const params = <T extends Record<string, string>>(value: T) => ({ params: Promise.resolve(value) });
-
-function report(key: string, overrides: Record<string, unknown> = {}): AgentRunInput {
-  return {
-    idempotencyKey: key,
-    pipeline: "learn-intro-pair",
-    agentName: "Agent",
-    outcome: "completed",
-    attempted: "Find one introductory article and one video.",
-    accomplished: "Found LeCun et al.'s tutorial and a Stanford lecture.",
-    sources: [
-      { title: "A Tutorial on Energy-Based Learning", url: "https://example.org/ebm-tutorial.pdf", author: "LeCun et al.", kind: "paper" },
-    ],
-    nextActions: ["Find a textbook chapter"],
-    ...overrides,
-  } as AgentRunInput;
-}
+const params = <T extends Record<string, unknown>>(value: T) => ({ params: Promise.resolve(value) });
 
 function form(values: Record<string, string>) {
   const data = new FormData();
@@ -149,14 +121,13 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
     await prisma.$executeRawUnsafe(`TRUNCATE ${POPS_TABLES.map((t) => `"${t}"`).join(", ")} CASCADE`);
     cookieJar.value = undefined;
     await ensurePopsDefaults();
-    token = (await createAgentCredential("test agent", ["tasks:read", "tasks:write", "runs:write", "decisions:write", "feedback:write", "proposals:write"])).token;
+    token = (await createAgentCredential("test agent", ["tasks:read", "tasks:manage", "ideas:manage", "proposals:write", "quiz:read", "quiz:write"])).token;
   });
 
   afterAll(async () => {
     await prisma?.$disconnect();
   });
 
-  describe("authentication and API access", () => {
     it("issues, validates, expires and revokes owner sessions stored only as hashes", async () => {
       const now = new Date("2026-11-06T12:00:00Z");
       const session = await createPopsSession(now);
@@ -168,409 +139,185 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       expect(await validatePopsSession(session, now)).toBeNull();
     });
 
-    it("rejects API calls without a valid, unrevoked credential", async () => {
-      expect((await tasksRoute.GET(api("/api/pops/v1/tasks", { auth: null }), undefined)).status).toBe(401);
-      expect((await tasksRoute.GET(api("/api/pops/v1/tasks", { auth: "pops_forged" }), undefined)).status).toBe(401);
-      expect((await tasksRoute.GET(api("/api/pops/v1/tasks", { auth: "not-even-a-pops-token" }), undefined)).status).toBe(401);
-      const credential = await prisma.popsAgentCredential.findFirstOrThrow();
-      await revokeAgentCredential(credential.id);
-      expect((await tasksRoute.GET(api("/api/pops/v1/tasks"), undefined)).status).toBe(401);
-    });
+  it("researches a linked Obsidian note through the reader, MCP and owner POps controls", async () => {
+    const vault = mkdtempSync(join(tmpdir(), "pops-research-"));
+    vi.stubEnv("POPS_DATABASE_URL", testUrl);
+    vi.stubEnv("POPS_BASE_URL", "http://127.0.0.1:3000");
+    vi.stubEnv("POPS_OBSIDIAN_ENABLED", "1");
 
-    it("enforces credential scopes", async () => {
-      const readOnly = (await createAgentCredential("reader", ["tasks:read"])).token;
-      const response = await tasksRoute.POST(api("/api/pops/v1/tasks", { auth: readOnly, body: { title: "x", workspace: "learn" } }), undefined);
-      expect(response.status).toBe(403);
-      expect((await tasksRoute.GET(api("/api/pops/v1/tasks", { auth: readOnly }), undefined)).status).toBe(200);
-    });
+    function read(command: string, ...args: string[]) {
+      const runner = process.env.POPS_TEST_MAC_SANDBOX === "1"
+        ? ["/bin/sh", "scripts/pops_obsidian_mac.sh"]
+        : ["python3", "-IB", "scripts/pops_obsidian_read.py"];
+      const [program, ...prefix] = runner;
+      return JSON.parse(execFileSync(program, [...prefix, "--vault", vault, command, ...args], { encoding: "utf8" }));
+    }
 
-    it("stops owner server actions before touching data when there is no valid session", async () => {
-      await expect(createTaskAction(form({ title: "Sneaky", workspace: "work" }))).rejects.toThrow("NEXT_REDIRECT /pops/login");
-      cookieJar.value = "forged";
-      await expect(importReportAction({ status: "idle", message: "" }, form({ taskId: "x", report: "{}" }))).rejects.toThrow(
-        "NEXT_REDIRECT /pops/login",
-      );
+    async function rpc(method: string, args: unknown, credential: string | null) {
+      const response = await mcpRoute.POST(api("/api/pops/mcp", {
+        auth: credential, body: { jsonrpc: "2.0", id: 1, method, params: args },
+      }));
+      return response.json();
+    }
+
+    async function call(name: string, args: unknown, credential: string | null) {
+      const message = await rpc("tools/call", { name, arguments: args }, credential);
+      if (message.error) return { error: message.error.message };
+      return message.result.isError ? JSON.parse(message.result.content[0].text) : message.result.structuredContent;
+    }
+
+    try {
+      const idea = await addIdea({ title: "Existing blog idea", notes: "Private owner notes." }, owner);
+      const other = await addIdea({ title: "Another owner idea" }, owner);
+      await updatePreferences({ agentIdeas: true });
+      const agentIdea = await addIdea({ title: "Experimental idea" }, { kind: "agent", id: "agent" });
+      const broad = (await createAgentCredential("existing ideas grant", ["tasks:read", "ideas:capture", "ideas:manage"])).token;
+      const scoped = (await createAgentCredential("local researcher", ["ideas:obsidian"])).token;
+      const file = join(vault, "Draft.md");
+      const original = Buffer.from("Intro [First source?][Second argument?]\n");
+      writeFileSync(file, original);
+      expect(read("search", "intro").results).toHaveLength(1);
+      expect(read("read", "Draft.md").text).toBe(original.toString());
+
+      const snapshot = read("questions", "--path", "Draft.md");
+      expect(snapshot.results.map((question: { question: string }) => question.question))
+        .toEqual(["First source?", "Second argument?"]);
+
+      const linkInput = { ideaId: idea.id, key: randomUUID(), vaultId: snapshot.vault_id,
+        path: snapshot.note.path, title: snapshot.note.title, relationship: "draft" };
+      expect((await rpc("tools/list", {}, broad)).result.tools.map(({ name }: { name: string }) => name))
+        .not.toContain("pops_link_idea_note");
+      expect(await call("pops_link_idea_note", linkInput, null)).toMatchObject({ error: "Unauthorized" });
+      expect(await call("pops_link_idea_note", linkInput, broad)).toMatchObject({ error: "forbidden" });
+      expect(await call("pops_link_idea_note", { ...linkInput, ideaId: agentIdea.id }, scoped)).toMatchObject({ error: "not_found" });
+      const linked = await call("pops_link_idea_note", linkInput, scoped);
+      expect(await call("pops_link_idea_note", { ...linkInput, key: randomUUID() }, scoped)).toMatchObject({ referenceId: linked.referenceId });
+      expect(await prisma.popsDraftReference.count()).toBe(1);
+
+      const inspect = (scan: typeof snapshot, revision = linked.revision) => ({
+        ideaId: idea.id, referenceId: linked.referenceId, key: randomUUID(), revision,
+        vaultId: scan.vault_id, path: scan.note.path, sha256: scan.note.sha256,
+        questions: scan.results.map((q: { anchor: string; question: string; line_start: number; line_end: number }) => ({
+          anchor: q.anchor, lineStart: q.line_start, lineEnd: q.line_end, text: q.question,
+        })),
+      });
+      const inspection = inspect(snapshot);
+      expect(await call("pops_record_draft_inspection", inspection, broad)).toMatchObject({ error: "forbidden" });
+      expect(await call("pops_record_draft_inspection", { ...inspection, vaultId: "other-vault" }, scoped)).toMatchObject({ error: "conflict" });
+      const observed = await call("pops_record_draft_inspection", inspection, scoped);
+      expect(await call("pops_record_draft_inspection", inspection, scoped)).toMatchObject({ duplicate: true });
+      expect(await call("pops_record_draft_inspection", inspect(snapshot, observed.revision), scoped))
+        .toMatchObject({ questions: observed.questions });
+      expect(await prisma.popsDraftQuestion.count()).toBe(2);
+      expect(await prisma.popsDraftQuestion.count({ where: { text: null } })).toBe(2);
+
+      const answer = { kind: "answered", summary: "A source supports a narrow claim.", argument: "The sample limits generalisation.",
+        suggestion: "Qualify the claim.", sources: [{ title: "Primary study", url: "https://example.org/study", note: "Table 2" }] };
+      const submission = { ideaId: idea.id, referenceId: linked.referenceId, key: randomUUID(),
+        questionId: observed.questions[0].id, revision: 0, sha256: inspection.sha256, response: answer };
+      expect(await call("pops_record_draft_response", submission, broad)).toMatchObject({ error: "forbidden" });
+      expect(await call("pops_record_draft_response", { ...submission, ideaId: other.id }, scoped)).toMatchObject({ error: "not_found" });
+      const [saved, replay] = await Promise.all([
+        call("pops_record_draft_response", submission, scoped), call("pops_record_draft_response", submission, scoped),
+      ]);
+      expect(saved.responseId).toBe(replay.responseId);
+      expect(await call("pops_record_draft_response", { ...submission, key: randomUUID() }, scoped)).toMatchObject({ responseId: saved.responseId });
+      expect(await call("pops_record_draft_response", { ...submission, key: randomUUID(), response: { ...answer, summary: "Conflict" } }, scoped))
+        .toMatchObject({ error: "conflict" });
+      const second = { ...submission, questionId: observed.questions[1].id, key: randomUUID(),
+        response: { ...answer, kind: "suggested", summary: "Try a counterexample." } };
+      expect(await call("pops_record_draft_response", second, scoped)).toHaveProperty("responseId");
+      expect(await prisma.popsDraftResponse.count()).toBe(2);
+      expect(readFileSync(file)).toEqual(original);
+
+      const get = { ideaId: idea.id, referenceId: linked.referenceId };
+      let research = await call("pops_get_idea_research", get, scoped);
+      expect(research.idea).not.toHaveProperty("notes");
+      expect(research.questions.map(({ status }: { status: string }) => status).sort()).toEqual(["answered", "suggested"]);
+      expect(research.questions.find(({ id }: { id: string }) => id === submission.questionId).latest).toMatchObject({
+        ...answer, authorName: "local researcher", sha256: submission.sha256,
+      });
+
+      const changed = Buffer.from("Edited prose.\n[First source?]\n");
+      writeFileSync(file, changed); // Simulate the author editing their own draft.
+      const nextSnapshot = read("questions", "--path", "Draft.md");
+      const next = await call("pops_record_draft_inspection", inspect(nextSnapshot, observed.revision), scoped);
+      expect(next.questions).toHaveLength(1);
+      expect(next.questions[0].id).toBe(submission.questionId);
+      const stale = await call("pops_get_idea_research", get, scoped);
+      expect(stale.questions.every(({ status }: { status: string }) => status === "stale")).toBe(true);
+      expect(stale.questions.find(({ id }: { id: string }) => id === submission.questionId).latest.summary).toBe(answer.summary);
+      expect(await call("pops_record_draft_response", { ...submission, key: randomUUID(), revision: 1 }, scoped)).toMatchObject({ error: "conflict" });
+      expect(await call("pops_record_draft_inspection", inspect(snapshot, observed.revision), scoped)).toMatchObject({ error: "conflict" });
+
+      const ownerEdit = { ...get, action: "response" as const, questionId: submission.questionId, revision: 1,
+        key: randomUUID(), sha256: nextSnapshot.note.sha256 };
+      const editForm = form({ kind: "answered", summary: "Rechecked against the edited draft.",
+        sourceTitle: "Primary study", sourceUrl: "https://example.org/study", sourceNote: "Page 2" });
+      await expect(obsidianOwnerAction(ownerEdit, {}, editForm)).rejects.toThrow(/NEXT_REDIRECT/);
+      await expect(exportResearch(api("/pops/ideas"), params({ id: idea.id }))).rejects.toThrow(/NEXT_REDIRECT/);
+      cookieJar.value = await createPopsSession();
+      expect(await obsidianOwnerAction(ownerEdit, {}, editForm)).toEqual({});
+      const dismiss = { ...get, action: "dismiss" as const, questionId: submission.questionId, revision: 2 };
+      expect(await obsidianOwnerAction(dismiss, {}, form({}))).toEqual({});
+      expect((await call("pops_get_idea_research", get, scoped)).questions.find(({ id }: { id: string }) => id === submission.questionId).status).toBe("dismissed");
+      expect(await obsidianOwnerAction({ ...dismiss, action: "reopen", revision: 3 }, {}, form({}))).toEqual({});
+
+      const renamed = join(vault, "Renamed.md");
+      renameSync(file, renamed);
+      const editReference = { ...get, action: "edit" as const, revision: next.revision };
+      const referenceFields = { vaultId: "writing", path: "Renamed.md", title: "Renamed draft", relationship: "draft" };
+      expect(await obsidianOwnerAction(editReference, {}, form({ ...referenceFields, keepQuestionText: "on" }))).toEqual({});
+      const moved = await call("pops_record_draft_inspection", inspect(read("questions", "--path", "Renamed.md"), next.revision + 1), scoped);
+      expect(moved.questions[0].id).toBe(submission.questionId);
+      research = await call("pops_get_idea_research", get, scoped);
+      expect(research.reference.path).toBe("Renamed.md");
+      expect(research.questions.find(({ id }: { id: string }) => id === submission.questionId)).toMatchObject({ status: "answered", text: "First source?" });
+      expect(await obsidianOwnerAction({ ...editReference, revision: moved.revision }, {}, form(referenceFields))).toEqual({});
+      expect(await prisma.popsDraftQuestion.count({ where: { text: null } })).toBe(2);
+
+      const exported = await exportResearch(api("/pops/ideas"), params({ id: idea.id }));
+      expect(exported.headers.get("cache-control")).toBe("private, no-store");
+      const exportedResearch = await exported.json();
+      const exportedQuestion = exportedResearch.references[0].questions.find(({ id }: { id: string }) => id === submission.questionId);
+      expect(exportedQuestion.responses.map(({ summary }: { summary: string }) => summary)).toEqual([
+        "Rechecked against the edited draft.", answer.summary,
+      ]);
+      expect(JSON.stringify(exportedResearch)).not.toContain(vault);
+      expect(readFileSync(renamed)).toEqual(changed);
+      expect(await prisma.popsIdea.count()).toBe(3);
       expect(await prisma.popsTask.count()).toBe(0);
-    });
 
-    it("allows owner server actions with a valid session", async () => {
-      cookieJar.value = await createPopsSession();
-      await expect(createTaskAction(form({ title: "Read Thinking, Fast and Slow critically", workspace: "writing" }))).rejects.toThrow(
-        /NEXT_REDIRECT \/pops\/tasks\//,
-      );
-      expect(await prisma.popsTask.count({ where: { workspace: "writing" } })).toBe(1);
-    });
-  });
-
-  describe("task creation and editing", () => {
-    it("creates tasks over the API idempotently and validates input", async () => {
-      const body = { title: "Understand energy-based models", workspace: "learn", projectTags: ["ML", "ml"], idempotencyKey: "agent-create-ebm-1" };
-      const first = await tasksRoute.POST(api("/api/pops/v1/tasks", { body }), undefined);
-      const again = await tasksRoute.POST(api("/api/pops/v1/tasks", { body }), undefined);
-      expect(first.status).toBe(201);
-      expect(again.status).toBe(200);
-      const created = await first.json();
-      expect((await again.json()).task.id).toBe(created.task.id);
-      const task = await prisma.popsTask.findUniqueOrThrow({ where: { id: created.task.id } });
-      expect(task.projectTags).toEqual(["ml"]);
-      expect(task.createdBy).toBe("agent");
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: task.id, kind: "created" } })).toBe(1);
-
-      const invalid = await tasksRoute.POST(api("/api/pops/v1/tasks", { body: { title: "", workspace: "gardening" } }), undefined);
-      expect(invalid.status).toBe(400);
-      expect((await invalid.json()).issues.map((i: { path: string }) => i.path)).toEqual(expect.arrayContaining(["title", "workspace"]));
-    });
-
-    it("edits tasks with a history entry recording what changed, and supports subtasks", async () => {
-      const { task } = await createTask({ title: "Plan Q1 hiring", workspace: "work" }, "human");
-      await updateTask(task.id, { title: "Plan Q1 hiring loop", projectTags: ["hiring"], suggestedNextAction: "Draft the scorecard" });
-      await updateTask(task.id, { title: "Plan Q1 hiring loop" });
-      const edits = await prisma.popsHistoryEntry.findMany({ where: { taskId: task.id, kind: "edited" } });
-      expect(edits).toHaveLength(1);
-      expect(edits[0].summary).toContain("title, projectTags, suggestedNextAction");
-
-      const { task: sub } = await createTask({ title: "Draft scorecard", workspace: "work", parentId: task.id }, "human");
-      expect(sub.parentId).toBe(task.id);
-      await expect(createTask({ title: "Orphan", workspace: "work", parentId: "missing" }, "human")).rejects.toThrow("Parent task not found");
-    });
-  });
-
-  describe("confirmed task deletion", () => {
-    it("requires an owner session and never deletes without confirmation", async () => {
-      const { task } = await createTask({ title: "Disposable", workspace: "learn" }, "agent");
-      const initial = { status: "idle" as const, message: "" };
-      await expect(deleteTaskAction(initial, form({ id: task.id }))).rejects.toThrow("NEXT_REDIRECT /pops/login");
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: task.id } })).deletedAt).toBeNull();
-      cookieJar.value = await createPopsSession();
-      await expect(deleteTaskAction(initial, form({ id: task.id }))).rejects.toThrow(/NEXT_REDIRECT \/pops\?deleted=1/);
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: task.id } })).deletedAt).not.toBeNull();
-      expect(await getTaskDetail(task.id)).toBeNull();
-      expect((await listTasks({ statuses: ["active", "paused", "completed", "archived"] })).some((t) => t.id === task.id)).toBe(false);
-      expect((await tasksRoute.GET(api("/api/pops/v1/tasks"), undefined)).status).toBe(200);
-      expect((await taskRoute.GET(api(`/api/pops/v1/tasks/${task.id}`), params({ taskId: task.id }))).status).toBe(404);
-      await expect(deleteTaskAction(initial, form({ id: task.id }))).resolves.toMatchObject({ status: "error" });
-    });
-
-    it("preserves immutable runs and history, rejects future agent activity and idempotent re-creation", async () => {
-      const { task } = await createTask({ title: "No longer needed", workspace: "learn", idempotencyKey: "temporary-agent-task" }, "agent");
-      const existing = await recordAgentRun(task.id, report("task-delete-run-0001"), { channel: "api" });
-      await deleteTask(task.id);
-      expect(await prisma.popsAgentRun.findUnique({ where: { id: existing.run.id } })).not.toBeNull();
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: task.id } })).toBeGreaterThan(1);
-      await expect(recordAgentRun(task.id, report("task-delete-run-0002"), { channel: "api" })).rejects.toThrow("Task not found");
-      await expect(recordAgentRun(task.id, report("task-delete-run-0001"), { channel: "api" })).rejects.toThrow("Task not found");
-      await expect(createTask({ title: "Recreate", workspace: "learn", idempotencyKey: "temporary-agent-task" }, "agent")).rejects.toThrow("Task not found");
-      await expect(updateTask(task.id, { title: "Edited after deletion" })).rejects.toThrow("Task not found");
-      await expect(setTaskStatus(task.id, "active")).rejects.toThrow("Task not found");
-    });
-
-    it("protects subtasks and unrelated tasks from deletion", async () => {
-      const { task: parent } = await createTask({ title: "Parent", workspace: "work" }, "human");
-      const { task: child } = await createTask({ title: "Child", workspace: "work", parentId: parent.id }, "human");
-      const { task: other } = await createTask({ title: "Unrelated", workspace: "work" }, "human");
-      await expect(deleteTask(parent.id)).rejects.toThrow(/subtasks first/);
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: parent.id } })).deletedAt).toBeNull();
-      await deleteTask(child.id);
-      await deleteTask(parent.id);
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: other.id } })).deletedAt).toBeNull();
-      await expect(createTask({ title: "Forbidden subtask", workspace: "work", parentId: parent.id }, "human")).rejects.toThrow("Parent task not found");
-    });
-  });
-
-  describe("agent-result import and history", () => {
-    it("records a run once, replays safely, and rejects a reused key with different content", async () => {
-      const { task } = await createTask({ title: "Understand energy-based models", workspace: "learn" }, "human");
-      const path = `/api/pops/v1/tasks/${task.id}/runs`;
-      const first = await runsRoute.POST(api(path, { body: report("ebm-intro-0001") }), params({ taskId: task.id }));
-      expect(first.status).toBe(201);
-      expect(await first.json()).toMatchObject({ duplicate: false, taskStatusChanged: false });
-
-      const replay = await runsRoute.POST(api(path, { body: { report: report("ebm-intro-0001") } }), params({ taskId: task.id }));
-      expect(replay.status).toBe(200);
-      expect(await replay.json()).toMatchObject({ duplicate: true });
-
-      const conflict = await runsRoute.POST(
-        api(path, { body: report("ebm-intro-0001", { accomplished: "Something else" }) }),
-        params({ taskId: task.id }),
-      );
-      expect(conflict.status).toBe(409);
-
-      expect(await prisma.popsAgentRun.count()).toBe(1);
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: task.id, kind: "agent_run" } })).toBe(1);
-      const run = await prisma.popsAgentRun.findFirstOrThrow();
-      expect(run.pipelineSlug).toBe("learn-intro-pair");
-      expect(run.pipelineVersion).toBe(1);
-      expect(run.channel).toBe("api");
-    });
-
-    it("handles concurrent submissions of the same report without duplicates", async () => {
-      const { task } = await createTask({ title: "Race", workspace: "learn" }, "human");
-      const results = await Promise.all(
-        Array.from({ length: 5 }, () => recordAgentRun(task.id, report("race-key-0001"), { channel: "api" })),
-      );
-      expect(results.filter((r) => !r.duplicate)).toHaveLength(1);
-      expect(await prisma.popsAgentRun.count()).toBe(1);
-      expect(await prisma.popsHistoryEntry.count({ where: { kind: "agent_run" } })).toBe(1);
-    });
-
-    it("imports a pasted pops-report through the owner action, idempotently", async () => {
-      cookieJar.value = await createPopsSession();
-      const { task } = await createTask({ title: "Paste test", workspace: "learn" }, "human");
-      const pasted = `Done.\n\n\`\`\`pops-report\n${JSON.stringify({ taskId: task.id, report: report("paste-key-0001") })}\n\`\`\``;
-      const first = await importReportAction({ status: "idle", message: "" }, form({ taskId: task.id, report: pasted }));
-      const second = await importReportAction({ status: "idle", message: "" }, form({ taskId: task.id, report: pasted }));
-      expect(first.status).toBe("ok");
-      expect(second).toMatchObject({ status: "ok", message: expect.stringContaining("Already imported") });
-      expect(await prisma.popsAgentRun.count({ where: { taskId: task.id, channel: "import" } })).toBe(1);
-
-      const { task: other } = await createTask({ title: "Other", workspace: "learn" }, "human");
-      const wrongTask = await importReportAction({ status: "idle", message: "" }, form({ taskId: other.id, report: pasted }));
-      expect(wrongTask.status).toBe("error");
-    });
-
-    it("gives the next agent the previous work without the user re-explaining", async () => {
-      const { task } = await createTask({ title: "Understand energy-based models", workspace: "learn", description: "Enough to read EBM papers." }, "human");
-      await recordAgentRun(task.id, report("ctx-key-00001"), { channel: "api" });
-      const response = await taskRoute.GET(api(`/api/pops/v1/tasks/${task.id}`), params({ taskId: task.id }));
-      const body = await response.json();
-      expect(body.task.description).toBe("Enough to read EBM papers.");
-      expect(body.previousRuns[0]).toMatchObject({ pipeline: "learn-intro-pair", accomplished: expect.stringContaining("LeCun") });
-      expect(body.pipelines.recommended.map((p: { slug: string }) => p.slug)).toContain("learn-textbook-anki");
-    });
-
-    it("keeps history and run records append-only at the database level", async () => {
-      const { task } = await createTask({ title: "Immutable", workspace: "learn" }, "human");
-      await recordAgentRun(task.id, report("immutable-001"), { channel: "api" });
-      await expect(prisma.popsHistoryEntry.updateMany({ data: { summary: "rewritten" } })).rejects.toThrow(/append-only/);
-      await expect(prisma.popsHistoryEntry.deleteMany({})).rejects.toThrow(/append-only/);
-      await expect(prisma.popsAgentRun.updateMany({ data: { accomplished: "rewritten" } })).rejects.toThrow(/append-only/);
-    });
-  });
-
-  describe("completion versus agent activity", () => {
-    it("never changes task status or human engagement when an agent reports completion", async () => {
-      const created = new Date(Date.now() - 20 * DAY);
-      const { task } = await createTask({ title: "Separation", workspace: "experiments" }, "human", created);
-      await recordAgentRun(
-        task.id,
-        { ...report("separation-001", { outcome: "completed" }), status: "completed", taskStatus: "completed" } as never,
-        { channel: "api" },
-      );
-      const after = await prisma.popsTask.findUniqueOrThrow({ where: { id: task.id } });
-      expect(after.status).toBe("active");
-      expect(after.completedAt).toBeNull();
-      expect(after.lastHumanEngagementAt.getTime()).toBe(created.getTime());
-      expect(after.suggestedNextAction).toBe("");
-
-      await recordAgentRun(task.id, report("separation-002", { suggestedNextAction: "Run the pilot" }), { channel: "api" });
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: task.id } })).suggestedNextAction).toBe("Run the pilot");
-    });
-
-    it("lets agents change status through REST with optimistic locking, scopes and agent attribution", async () => {
-      const created = new Date(Date.now() - 20 * DAY);
-      const { task } = await createTask({ title: "Agent finishes this", workspace: "work" }, "human", created);
-      const readOnly = (await createAgentCredential("reader", ["tasks:read"])).token;
-      const url = `/api/pops/v1/tasks/${task.id}/status`;
-      const body = { status: "completed", note: "Draft published", expectedUpdatedAt: task.updatedAt.toISOString() };
-      expect((await taskStatusRoute.POST(api(url, { method: "POST", body, auth: readOnly }), params({ taskId: task.id }))).status).toBe(403);
-      expect((await taskStatusRoute.POST(api(url, { method: "POST", body: { ...body, status: "done" } }), params({ taskId: task.id }))).status).toBe(400);
-
-      const done = await taskStatusRoute.POST(api(url, { method: "POST", body }), params({ taskId: task.id }));
-      expect(done.status).toBe(200);
-      const result = await done.json();
-      expect(result.task).toMatchObject({ id: task.id, status: "completed" });
-      const stored = await prisma.popsTask.findUniqueOrThrow({ where: { id: task.id } });
-      expect(stored.completedAt).not.toBeNull();
-      expect(stored.lastHumanEngagementAt.getTime()).toBe(created.getTime());
-      const history = await prisma.popsHistoryEntry.findMany({ where: { taskId: task.id, kind: "status_changed" } });
-      expect(history).toHaveLength(1);
-      expect(history[0]).toMatchObject({ actor: "agent", detail: { from: "active", to: "completed", note: "Draft published" } });
-
-      const stale = await taskStatusRoute.POST(api(url, { method: "POST", body: { ...body, status: "active" } }), params({ taskId: task.id }));
-      expect(stale.status).toBe(409);
-      const reopened = await taskStatusRoute.POST(api(url, { method: "POST", body: { status: "active", expectedUpdatedAt: result.task.updatedAt } }), params({ taskId: task.id }));
-      expect(reopened.status).toBe(200);
-      const after = await prisma.popsTask.findUniqueOrThrow({ where: { id: task.id } });
-      expect(after.status).toBe("active");
-      expect(after.completedAt).toBeNull();
-    });
-
-    it("lets only the owner complete a task", async () => {
-      const { task } = await createTask({ title: "Ship it", workspace: "work" }, "human");
-      cookieJar.value = await createPopsSession();
-      await expect(setStatusAction(form({ id: task.id, status: "completed" }))).rejects.toThrow(/NEXT_REDIRECT/);
-      const after = await prisma.popsTask.findUniqueOrThrow({ where: { id: task.id } });
-      expect(after.status).toBe("completed");
-      expect(after.completedAt).not.toBeNull();
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: task.id, kind: "status_changed", actor: "human" } })).toBe(1);
-    });
-  });
-
-  describe("feedback and decisions", () => {
-    it("creates decisions from a run, records the answer once, and refuses a second answer", async () => {
-      const { task } = await createTask({ title: "Choose an essay angle", workspace: "writing" }, "human");
-      await recordAgentRun(
-        task.id,
-        report("decision-run-01", {
-          pipeline: "writing-sources-counterarguments",
-          decisions: [
-            {
-              question: "Which counterargument should the essay answer first?",
-              recommendation: "Replication crisis",
-              options: [{ label: "Replication crisis", explanation: "Strongest evidence" }, { label: "Cultural variation" }],
-              evidence: [{ title: "Open Science Collaboration (2015)", url: "https://doi.org/10.1126/science.aac4716" }],
-            },
-          ],
-        }),
-        { channel: "api" },
-      );
-      const decision = await prisma.popsDecision.findFirstOrThrow({ where: { taskId: task.id } });
-      expect(decision.status).toBe("open");
-      expect(decision.runId).not.toBeNull();
-
-      await answerDecision(decision.id, { chosenOption: "Replication crisis", response: "Yes, then cultural variation." });
-      await expect(answerDecision(decision.id, { chosenOption: "Cultural variation" })).rejects.toThrow(/already been closed/);
-      const history = await prisma.popsHistoryEntry.findMany({ where: { taskId: task.id, decisionId: decision.id } });
-      expect(history.map((h) => h.kind).sort()).toEqual(["decision_answered", "decision_opened"]);
-
-      const viaApi = await decisionsRoute.POST(
-        api(`/api/pops/v1/tasks/${task.id}/decisions`, { body: { question: "Length?", options: [{ label: "2,000 words" }], idempotencyKey: "decision-api-01" } }),
-        params({ taskId: task.id }),
-      );
-      expect(viaApi.status).toBe(201);
-      const replay = await decisionsRoute.POST(
-        api(`/api/pops/v1/tasks/${task.id}/decisions`, { body: { question: "Length?", options: [{ label: "2,000 words" }], idempotencyKey: "decision-api-01" } }),
-        params({ taskId: task.id }),
-      );
-      expect(replay.status).toBe(200);
-      expect(await prisma.popsDecision.count({ where: { taskId: task.id } })).toBe(2);
-    });
-
-    it("records feedback, updates it, avoids duplicate history, and feeds it into ranking and prompts", async () => {
-      const { task } = await createTask({ title: "Feedback", workspace: "learn" }, "human");
-      const { run } = await recordAgentRun(task.id, report("feedback-run-1"), { channel: "api" });
-      await recordRunFeedback(run.id, { useful: false, reason: "Video was too advanced" });
-      await recordRunFeedback(run.id, { useful: false, reason: "Video was too advanced" });
-      await recordRunFeedback(run.id, { useful: false, reason: "Video was too advanced", comments: "Assumed measure theory" });
-      expect(await prisma.popsRunFeedback.count()).toBe(1);
-      expect(await prisma.popsHistoryEntry.count({ where: { kind: "feedback" } })).toBe(2);
-
-      const stats = await getPipelineStats();
-      expect(stats.get("learn-intro-pair")).toEqual({ runs: 1, useful: 0, notUseful: 1 });
-      const ranked = rankPipelinesForTask(task, await listPipelines(), stats);
-      const learnSlugs = ranked.recommended.map((p) => p.slug);
-      expect(learnSlugs.indexOf("learn-intro-pair")).toBe(learnSlugs.length - 1);
-
-      const pipeline = await loadPromptPipeline("learn-intro-pair");
-      expect(pipeline?.recentCriticism[0]).toContain("Video was too advanced");
-
-      const relayed = await feedbackRoute.POST(
-        api(`/api/pops/v1/runs/${run.id}/feedback`, { body: { useful: true, reason: "Changed my mind" } }),
-        params({ runId: run.id }),
-      );
-      expect(relayed.status).toBe(200);
-      expect((await prisma.popsRunFeedback.findFirstOrThrow()).relayed).toBe(true);
-    });
-  });
-
-  describe("archiving and resurfacing", () => {
-    it("resurfaces neglected active and paused tasks but never archived or completed ones", async () => {
-      const now = new Date();
-      const old = (days: number) => new Date(now.getTime() - days * DAY);
-      const { task: stale } = await createTask({ title: "Stale active", workspace: "learn" }, "human", old(30));
-      const { task: fresh } = await createTask({ title: "Fresh", workspace: "learn" }, "human", old(2));
-      const { task: pausedRecent } = await createTask({ title: "Paused recently", workspace: "work" }, "human", old(30));
-      const { task: pausedOld } = await createTask({ title: "Paused long ago", workspace: "work" }, "human", old(60));
-      const { task: archived } = await createTask({ title: "Archived", workspace: "learn" }, "human", old(90));
-      const { task: done } = await createTask({ title: "Done", workspace: "learn" }, "human", old(90));
-      await setTaskStatus(pausedRecent.id, "paused", old(30));
-      await setTaskStatus(pausedOld.id, "paused", old(60));
-      await setTaskStatus(archived.id, "archived", old(90));
-      await setTaskStatus(done.id, "completed", old(90));
-
-      const ids = (await getResurfacingCandidates(now)).map((t) => t.id);
-      expect(ids).toEqual([pausedOld.id, stale.id]);
-      expect(ids).not.toContain(fresh.id);
-      expect(ids).not.toContain(archived.id);
-      expect(ids).not.toContain(done.id);
-
-      // Agent activity does not count as human engagement, and does not unarchive.
-      await recordAgentRun(archived.id, report("archived-run-1"), { channel: "api" });
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: archived.id } })).status).toBe("archived");
-      await recordAgentRun(stale.id, report("stale-run-0001"), { channel: "api" });
-      expect((await getResurfacingCandidates(now)).map((t) => t.id)).toContain(stale.id);
-
-      await snoozeTask(stale.id, now);
-      await keepTask(pausedOld.id, now);
-      expect(await getResurfacingCandidates(now)).toHaveLength(0);
-      expect((await getResurfacingCandidates(new Date(now.getTime() + 22 * DAY))).map((t) => t.id)).toContain(stale.id);
-    });
+      const unlink = { ...get, action: "unlink" as const, revision: moved.revision + 1 };
+      expect(await obsidianOwnerAction(unlink, {}, form({}))).toHaveProperty("error");
+      expect(await obsidianOwnerAction(unlink, {}, form({ confirm: "on" }))).toEqual({});
+      expect(await prisma.popsDraftReference.count()).toBe(0);
+      expect(readFileSync(renamed)).toEqual(changed);
+      vi.stubEnv("POPS_OBSIDIAN_ENABLED", "0");
+      expect((await rpc("tools/list", {}, scoped)).result.tools).toEqual([]);
+      expect(await call("pops_link_idea_note", linkInput, scoped)).toMatchObject({ error: /Unknown tool/ });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(vault, { recursive: true, force: true });
+    }
   });
 
   describe("pipelines, playbook and proposals", () => {
-    it("soft-deletes a human pipeline, prevents new prompts, and preserves past runs and immutable versions", async () => {
-      const created = await createPipeline({
-        slug: "temporary-deletable", name: "Temporary pipeline", workspace: "learn",
-        summary: "Disposable pipeline", instructions: "Find a paper.", expectedEvidence: "A paper",
-      });
-      const { task } = await createTask({ title: "Use a temporary pipeline", workspace: "learn" }, "human");
-      const earlier = await recordAgentRun(task.id, report("before-delete-0001", { pipeline: created.slug, pipelineVersion: 1 }), { channel: "api" });
-
-      await deletePipeline(created.id);
-      const stored = await prisma.popsPipeline.findUniqueOrThrow({ where: { id: created.id } });
-      expect(stored.deletedAt).not.toBeNull();
-      expect((await listPipelines({ includeArchived: true })).map((p) => p.slug)).not.toContain(created.slug);
-      expect(await getPipeline(created.slug)).toBeNull();
-      expect(await loadPromptPipeline(created.slug)).toBeNull();
-      expect(await prisma.popsPipelineVersion.count({ where: { pipelineId: created.id } })).toBe(1);
-      expect((await prisma.popsAgentRun.findUniqueOrThrow({ where: { id: earlier.run.id } })).pipelineSlug).toBe(created.slug);
-      expect((await prisma.popsAgentRun.findUniqueOrThrow({ where: { id: earlier.run.id } })).pipelineVersion).toBe(1);
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: task.id, kind: "agent_run" } })).toBe(1);
-      const apiPrompt = await promptRoute.GET(api(`/api/pops/v1/tasks/${task.id}/prompt?pipeline=${created.slug}`), params({ taskId: task.id }));
-      expect(apiPrompt.status).toBe(404);
-      const lateResult = await recordAgentRun(task.id, report("after-delete-0001", { pipeline: created.slug, pipelineVersion: 1 }), { channel: "api" });
-      expect(lateResult.run.pipelineSlug).toBe(created.slug);
-      expect(await prisma.popsAgentRun.count({ where: { pipelineSlug: created.slug } })).toBe(2);
-      await expect(deletePipeline(created.id)).rejects.toThrow(/not found/i);
-    });
-
-    it("reuses the slug of a soft-deleted human pipeline without losing version and run history", async () => {
+    it("retires and restores a reusable pipeline slug while keeping its versions", async () => {
       const original = await createPipeline({
-        slug: "reusable-slug", name: "Old pipeline", workspace: "learn",
-        summary: "Previous instructions", instructions: "Old instructions", expectedEvidence: "Old evidence",
+        slug: "reusable-slug", name: "Original", workspace: "learn",
+        summary: "", instructions: "Find a paper.", expectedEvidence: "A paper",
       });
-      const { task } = await createTask({ title: "Historical run", workspace: "learn" }, "human");
-      const { run } = await recordAgentRun(task.id, report("reused-slug-0001", {
-        pipeline: original.slug, pipelineVersion: 1,
-      }), { channel: "api" });
-
       await deletePipeline(original.id);
-      expect(await getPipeline(original.slug)).toBeNull();
-
-      const recreated = await createPipeline({
-        slug: original.slug, name: "Replacement pipeline", workspace: "writing",
-        summary: "Replacement instructions", instructions: "New instructions", expectedEvidence: "New evidence",
+      expect(await getPipelineVersion(original.slug)).toBeNull();
+      const restored = await createPipeline({
+        slug: original.slug, name: "Restored", workspace: "learn",
+        summary: "", instructions: "Find a textbook.", expectedEvidence: "A textbook",
       });
-      expect(recreated.id).toBe(original.id);
-      expect(recreated.currentVersion).toBe(2);
-      expect(recreated.deletedAt).toBeNull();
-      expect(recreated.archived).toBe(false);
-      expect(recreated.name).toBe("Replacement pipeline");
-      expect(recreated.workspace).toBe("writing");
-
-      const versions = await prisma.popsPipelineVersion.findMany({
-        where: { pipelineId: original.id }, orderBy: { version: "asc" },
-      });
-      expect(versions.map((v) => v.version)).toEqual([1, 2]);
-      expect(versions.map((v) => v.instructions)).toEqual(["Old instructions", "New instructions"]);
-      expect((await prisma.popsAgentRun.findUniqueOrThrow({ where: { id: run.id } })).pipelineVersion).toBe(1);
+      expect(restored.id).toBe(original.id);
+      expect(restored.currentVersion).toBe(2);
+      expect((await getPipeline(original.slug))?.versions.map((v) => v.version)).toEqual([2, 1]);
       expect((await listPipelines()).filter((p) => p.slug === original.slug)).toHaveLength(1);
-      expect((await loadPromptPipeline(original.slug))?.version).toBe(2);
-
-      await expect(createPipeline({
-        slug: original.slug, name: "Duplicate", workspace: null,
-        summary: "", instructions: "Duplicate instructions", expectedEvidence: "",
-      })).rejects.toThrow(/slug is taken/i);
     });
 
     it("rejects invalid pipeline ids and protects seeded templates even after their versions change", async () => {
@@ -609,9 +356,9 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       const pipeline = await getPipeline("learn-intro-pair");
       expect(pipeline?.versions.map((v) => v.version)).toEqual([2, 1]);
       await expect(prisma.popsPipelineVersion.updateMany({ data: { instructions: "x" } })).rejects.toThrow(/append-only/);
-      const prompt = await loadPromptPipeline("learn-intro-pair");
-      expect(prompt?.version).toBe(2);
-      expect(prompt?.instructions).toContain("under 20 minutes");
+      const prompt = await getPipelineVersion("learn-intro-pair");
+      expect(prompt?.version.version).toBe(2);
+      expect(prompt?.version.instructions).toContain("under 20 minutes");
     });
 
     it("never lets an agent proposal change the playbook or a pipeline until the owner applies it", async () => {
@@ -653,11 +400,11 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
     const authenticateMcp = (token: string, now = new Date()) => authenticateAgent(token, now, oauthResource());
     const verifier = "v".repeat(64);
     const callbackUri = "https://claude.ai/api/mcp/auth_callback";
-    async function authorization(scope?: string) {
+    async function authorization(scope?: string, standing: string[] = []) {
       const client = await registerOAuthClient({ client_name: "Claude", redirect_uris: [callbackUri] });
       const request = new URLSearchParams({ client_id: client.client_id, redirect_uri: callbackUri, response_type: "code", resource: oauthResource(), state: "opaque+/state", code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url") });
       if (scope) request.set("scope", scope);
-      const callback = new URL(await authorizeOAuthClient(request, true));
+      const callback = new URL(await authorizeOAuthClient(request, true, new Date(), standing));
       const exchange = new URLSearchParams({ client_id: client.client_id, redirect_uri: callbackUri, resource: oauthResource(), code: callback.searchParams.get("code")!, code_verifier: verifier, grant_type: "authorization_code" });
       return { client, request, callback, exchange };
     }
@@ -703,30 +450,6 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       await expect(validateAuthorizationRequest(request)).rejects.toMatchObject({ code: "invalid_request" });
     });
 
-    it("exchanges a code and creates a task idempotently through MCP", async () => {
-      const { exchange } = await authorization();
-      const response = await oauthTokenRoute.POST(formRequest("/api/pops/oauth/token", exchange));
-      expect(response.status).toBe(200);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      const tokens = await response.json();
-      expect(await authenticateAgent(tokens.access_token)).toBeNull();
-      expect((await tasksRoute.GET(api("/api/pops/v1/tasks", { auth: tokens.access_token }), undefined)).status).toBe(401);
-      const args = { title: "Created from Claude chat", workspace: "writing", idempotencyKey: "oauth-task-0001" };
-      const first = await (await rpc(tokens.access_token, "pops_create_task", args)).json();
-      expect(first.result.isError).toBe(false);
-      expect(first.result.structuredContent).toMatchObject({ duplicate: false, task: { title: args.title } });
-      expect((await (await rpc(tokens.access_token, "pops_create_task", args)).json()).result.structuredContent.duplicate).toBe(true);
-      expect(await prisma.popsTask.count()).toBe(1);
-      const taskId = first.result.structuredContent.task.id;
-      const run = await (await rpc(tokens.access_token, "pops_record_agent_run", { taskId, report: report("oauth-run-0001", { pipeline: "writing-sources-counterarguments" }) })).json();
-      expect(run.result.isError).toBe(false);
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: taskId } })).status).toBe("active");
-      const stored = await prisma.popsOAuthToken.findFirstOrThrow();
-      expect(stored.accessHash).not.toBe(tokens.access_token);
-      expect(stored.refreshHash).not.toBe(tokens.refresh_token);
-      await expect(exchangeOAuthToken(exchange)).rejects.toMatchObject({ code: "invalid_grant" });
-    });
-
     it("rejects code theft, wrong client, wrong callback and foreign resource without consuming the valid code", async () => {
       const { exchange } = await authorization();
       for (const [key, value] of [["code_verifier", "x".repeat(64)], ["client_id", "forged"], ["redirect_uri", "https://evil.example/callback"], ["resource", "https://evil.example"]]) {
@@ -744,142 +467,6 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       expect(await prisma.popsOAuthGrant.count()).toBe(1);
     });
 
-    it("enforces granted scopes on MCP writes", async () => {
-      const { exchange } = await authorization("tasks:read");
-      const tokens = await exchangeOAuthToken(exchange);
-      expect((await (await rpc(tokens.access_token, "pops_list_tasks")).json()).result.isError).toBe(false);
-      const denied = await (await rpc(tokens.access_token, "pops_create_task", { title: "Forbidden", workspace: "work" })).json();
-      expect(denied.result.isError).toBe(true);
-      expect(await prisma.popsTask.count()).toBe(0);
-    });
-
-    it("edits only requested task details, keeps agent attribution, and prevents stale overwrites", async () => {
-      const { exchange } = await authorization();
-      const tokens = await exchangeOAuthToken(exchange);
-      const old = new Date(Date.now() - 20 * DAY);
-      const { task } = await createTask({ title: "Original", description: "Keep this context", workspace: "work", projectTags: ["old"] }, "human", old);
-      await prisma.popsTask.update({ where: { id: task.id }, data: { resurfaceAfter: old } });
-      const read = await (await rpc(tokens.access_token, "pops_get_task", { taskId: task.id })).json();
-      const patch = { title: "Updated from chat", projectTags: ["Research", "research"], expectedUpdatedAt: read.result.structuredContent.task.updatedAt };
-      const changed = await (await rpc(tokens.access_token, "pops_update_task", { taskId: task.id, patch })).json();
-      expect(changed.result?.isError).toBe(false);
-      expect(changed.result.structuredContent.task).toMatchObject({ title: patch.title, description: "Keep this context", projectTags: ["research"], status: "active" });
-      const stored = await prisma.popsTask.findUniqueOrThrow({ where: { id: task.id } });
-      expect(stored.lastHumanEngagementAt).toEqual(old);
-      expect(stored.resurfaceAfter).toEqual(old);
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: task.id, actor: "agent", kind: "edited" } })).toBe(1);
-      const stale = await (await rpc(tokens.access_token, "pops_update_task", { taskId: task.id, patch: { ...patch, title: "Stale overwrite" } })).json();
-      expect(stale.result.isError).toBe(true);
-      expect(JSON.parse(stale.result.content[0].text).error).toBe("conflict");
-      const forbidden = await (await rpc(tokens.access_token, "pops_update_task", { taskId: task.id, patch: { expectedUpdatedAt: stored.updatedAt.toISOString(), title: "Sneaky", status: "completed" } })).json();
-      expect(forbidden.result.isError).toBe(true);
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: task.id } })).title).toBe(patch.title);
-    });
-
-    it("exposes pops_set_task_status so agents can complete tasks with a fresh read", async () => {
-      const { exchange } = await authorization();
-      const tokens = await exchangeOAuthToken(exchange);
-      const { task } = await createTask({ title: "Write up the post", workspace: "writing" }, "human");
-      const tools = await (await mcpRoute.POST(api("/api/pops/mcp", { auth: tokens.access_token, body: { jsonrpc: "2.0", id: 1, method: "tools/list" } }))).json();
-      const spec = tools.result.tools.find((t: { name: string }) => t.name === "pops_set_task_status");
-      expect(spec.inputSchema.required).toEqual(["taskId", "status", "expectedUpdatedAt"]);
-      expect(spec.inputSchema.properties.status.enum).toEqual(["active", "paused", "completed", "archived"]);
-
-      const read = await (await rpc(tokens.access_token, "pops_get_task", { taskId: task.id })).json();
-      const args = { taskId: task.id, status: "completed", note: "Published on Substack", expectedUpdatedAt: read.result.structuredContent.task.updatedAt };
-      const done = await (await rpc(tokens.access_token, "pops_set_task_status", args)).json();
-      expect(done.result.isError).toBe(false);
-      expect(done.result.structuredContent.task).toMatchObject({ id: task.id, status: "completed" });
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: task.id, kind: "status_changed", actor: "agent" } })).toBe(1);
-
-      const stale = await (await rpc(tokens.access_token, "pops_set_task_status", { ...args, status: "archived" })).json();
-      expect(stale.result.isError).toBe(true);
-      expect(JSON.parse(stale.result.content[0].text).error).toBe("conflict");
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: task.id } })).status).toBe("completed");
-    });
-
-    it("moves existing tasks between workspaces through MCP without losing identity or history", async () => {
-      const { exchange } = await authorization();
-      const tokens = await exchangeOAuthToken(exchange);
-      const { task: parent } = await createTask({ title: "Build Ladder", workspace: "work" }, "human");
-      const { task: child } = await createTask({ title: "Read Matt's repository", workspace: "work", parentId: parent.id }, "human");
-      const before = await (await rpc(tokens.access_token, "pops_get_task", { taskId: parent.id })).json();
-      const changed = await (await rpc(tokens.access_token, "pops_update_task", {
-        taskId: parent.id,
-        patch: { workspace: "experiments", expectedUpdatedAt: before.result.structuredContent.task.updatedAt },
-      })).json();
-      expect(changed.result?.isError).toBe(false);
-      expect(changed.result.structuredContent.task).toMatchObject({ id: parent.id, workspace: "experiments", status: "active" });
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: child.id } })).parentId).toBe(parent.id);
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: child.id } })).workspace).toBe("work");
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: parent.id, kind: "edited", actor: "agent" } })).toBe(1);
-      const stale = await (await rpc(tokens.access_token, "pops_update_task", {
-        taskId: parent.id,
-        patch: { workspace: "personal", expectedUpdatedAt: before.result.structuredContent.task.updatedAt },
-      })).json();
-      expect(stale.result.isError).toBe(true);
-      const childRead = await (await rpc(tokens.access_token, "pops_get_task", { taskId: child.id })).json();
-      const childMove = await (await rpc(tokens.access_token, "pops_update_task", {
-        taskId: child.id,
-        patch: { workspace: "experiments", expectedUpdatedAt: childRead.result.structuredContent.task.updatedAt },
-      })).json();
-      expect(childMove.result?.isError).toBe(false);
-      expect(childMove.result.structuredContent.task.workspace).toBe("experiments");
-    });
-
-    it("exposes pops_move_task for explicit workspace moves with optimistic locking and preserved relationships", async () => {
-      const { exchange } = await authorization();
-      const tokens = await exchangeOAuthToken(exchange);
-      const { task: parent } = await createTask({ title: "Ladder", workspace: "work", description: "Keep description", projectTags: ["ladder"] }, "human");
-      const { task: child } = await createTask({ title: "Matt's GitHub subtask", workspace: "work", parentId: parent.id }, "human");
-
-      const tools = await (await mcpRoute.POST(api("/api/pops/mcp", { auth: tokens.access_token, body: { jsonrpc: "2.0", id: 1, method: "tools/list" } }))).json();
-      const moveSpec = tools.result.tools.find((t: { name: string }) => t.name === "pops_move_task");
-      expect(moveSpec.inputSchema.required).toEqual(["taskId", "workspace", "expectedUpdatedAt"]);
-      expect(moveSpec.inputSchema.properties.workspace.enum).toContain("personal");
-
-      const before = await (await rpc(tokens.access_token, "pops_get_task", { taskId: parent.id })).json();
-      const args = { taskId: parent.id, workspace: "experiments", expectedUpdatedAt: before.result.structuredContent.task.updatedAt };
-      const moved = await (await rpc(tokens.access_token, "pops_move_task", args)).json();
-      expect(moved.result.isError).toBe(false);
-      expect(moved.result.structuredContent.task).toMatchObject({ id: parent.id, workspace: "experiments", status: "active", title: "Ladder", description: "Keep description", projectTags: ["ladder"] });
-      const unchangedChild = await prisma.popsTask.findUniqueOrThrow({ where: { id: child.id } });
-      expect(unchangedChild.parentId).toBe(parent.id);
-      expect(unchangedChild.workspace).toBe("work");
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: parent.id, kind: "edited", actor: "agent" } })).toBe(1);
-
-      const stale = await (await rpc(tokens.access_token, "pops_move_task", { ...args, workspace: "personal" })).json();
-      expect(stale.result.isError).toBe(true);
-      expect(JSON.parse(stale.result.content[0].text).error).toBe("conflict");
-      const fresh = await (await rpc(tokens.access_token, "pops_get_task", { taskId: parent.id })).json();
-      const personal = await (await rpc(tokens.access_token, "pops_move_task", { taskId: parent.id, workspace: "personal", expectedUpdatedAt: fresh.result.structuredContent.task.updatedAt })).json();
-      expect(personal.result.isError).toBe(false);
-      expect(personal.result.structuredContent.task.workspace).toBe("personal");
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: child.id } })).parentId).toBe(parent.id);
-
-      const invalid = await (await rpc(tokens.access_token, "pops_move_task", { taskId: parent.id, workspace: "not-a-workspace", expectedUpdatedAt: personal.result.structuredContent.task.updatedAt })).json();
-      expect(invalid.result.isError).toBe(true);
-      expect(JSON.parse(invalid.result.content[0].text).error).toBe("validation_failed");
-    });
-
-    it("supports Personal as a first-class workspace for task creation, listing and moves", async () => {
-      const { exchange } = await authorization();
-      const tokens = await exchangeOAuthToken(exchange);
-      const created = await (await rpc(tokens.access_token, "pops_create_task", {
-        title: "Personal administration", workspace: "personal", idempotencyKey: "personal-workspace-test-01",
-      })).json();
-      expect(created.result?.isError).toBe(false);
-      const taskId = created.result.structuredContent.task.id;
-      const listing = await (await rpc(tokens.access_token, "pops_list_tasks", { workspace: "personal" })).json();
-      expect(listing.result.structuredContent.tasks.map((t: { id: string }) => t.id)).toContain(taskId);
-      const read = await (await rpc(tokens.access_token, "pops_get_task", { taskId })).json();
-      const moved = await (await rpc(tokens.access_token, "pops_update_task", {
-        taskId, patch: { workspace: "work", expectedUpdatedAt: read.result.structuredContent.task.updatedAt },
-      })).json();
-      expect(moved.result.structuredContent.task.workspace).toBe("work");
-      expect((await prisma.popsTask.findUniqueOrThrow({ where: { id: taskId } })).status).toBe("active");
-    });
-
     it("expires access tokens, rotates refresh tokens and revokes the connection on refresh replay", async () => {
       const { exchange } = await authorization();
       const tokens = await exchangeOAuthToken(exchange);
@@ -890,28 +477,6 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       expect(await authenticateMcp(refreshed.access_token)).not.toBeNull();
       await expect(exchangeOAuthToken(refresh)).rejects.toMatchObject({ code: "invalid_grant" });
       expect(await authenticateMcp(refreshed.access_token)).toBeNull();
-    });
-
-    it("clears explicit fields, leaves other details intact and enforces edit scopes through REST", async () => {
-      const { task } = await createTask({ title: "Keep title", workspace: "work", description: "Clear me", projectTags: ["clear"] }, "human");
-      const readOnly = (await createAgentCredential("reader", ["tasks:read"])).token;
-      const body = { description: "", projectTags: [], expectedUpdatedAt: task.updatedAt.toISOString() };
-      expect((await taskRoute.PATCH(api(`/api/pops/v1/tasks/${task.id}`, { method: "PATCH", body, auth: readOnly }), params({ taskId: task.id }))).status).toBe(403);
-      const changed = await taskRoute.PATCH(api(`/api/pops/v1/tasks/${task.id}`, { method: "PATCH", body }), params({ taskId: task.id }));
-      expect(changed.status).toBe(200);
-      const result = await changed.json();
-      expect(result.task).toMatchObject({ title: "Keep title", description: "", projectTags: [] });
-      const noOp = { ...body, expectedUpdatedAt: result.task.updatedAt };
-      expect((await taskRoute.PATCH(api(`/api/pops/v1/tasks/${task.id}`, { method: "PATCH", body: noOp }), params({ taskId: task.id }))).status).toBe(200);
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: task.id, kind: "edited" } })).toBe(1);
-    });
-
-    it("applies at most one of two concurrent edits to the same task version", async () => {
-      const { task } = await createTask({ title: "Concurrent", workspace: "work" }, "human");
-      const edit = (title: string) => taskRoute.PATCH(api(`/api/pops/v1/tasks/${task.id}`, { method: "PATCH", body: { title, expectedUpdatedAt: task.updatedAt.toISOString() } }), params({ taskId: task.id }));
-      const responses = await Promise.all([edit("First agent edit"), edit("Second agent edit")]);
-      expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
-      expect(await prisma.popsHistoryEntry.count({ where: { taskId: task.id, kind: "edited" } })).toBe(1);
     });
 
     it("rejects expired codes and expired refresh grants", async () => {
@@ -939,92 +504,448 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       expect((await revoke(tokens.refresh_token)).status).toBe(200);
       expect(await authenticateMcp(tokens.access_token)).toBeNull();
     });
-  });
 
-  describe("MCP endpoint", () => {
-    it("initialises, lists tools and records a run through the same validation", async () => {
-      const rpc = (body: unknown, auth: string | null = token) => mcpRoute.POST(api("/api/pops/mcp", { body, auth }));
-      expect((await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, null)).status).toBe(401);
+    it("grants standing management explicitly, advances through MCP and permanently removes task-owned rows", async () => {
+      const { exchange } = await authorization("tasks:read tasks:manage", ["tasks:manage"]);
+      const response = await oauthTokenRoute.POST(formRequest("/api/pops/oauth/token", exchange));
+      expect(response.status).toBe(200);
+      const tokens = await response.json();
+      expect(tokens.scope).toBe("tasks:read tasks:manage");
+      const { exchange: readExchange } = await authorization("tasks:read tasks:manage");
+      const reader = await exchangeOAuthToken(readExchange);
+      expect(reader.scope).toBe("tasks:read");
+      const project = await saveProject({ name: "POps", workspace: "work", repositories: ["peachymomotaro/mywebsite"] });
+      const create = {
+        key: "mcp-task-create", title: "Verify rollout", completionCondition: "The merged change is verified.",
+        projectId: project.id, reason: "The rollout objective requires a verification check.",
+        initial: { turn: "agent", nextAction: "Read the PR." },
+      };
+      const call = async (name: string, args: unknown, access = tokens.access_token) => (await (await rpc(access, name, args)).json()).result;
+      const discovery = async (access: string) => (await (await mcpRoute.POST(api("/api/pops/mcp", {
+        auth: access, body: { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      }))).json()).result.tools.map((tool: { name: string }) => tool.name);
+      expect(await discovery(tokens.access_token)).toContain("pops_submit_task_outcome");
+      expect(await discovery(reader.access_token)).not.toContain("pops_submit_task_outcome");
+      expect((await call("pops_create_task", create, reader.access_token)).isError).toBe(true);
+      const made = await call("pops_create_task", create);
+      expect(made.isError, JSON.stringify(made)).toBe(false);
+      const { taskId } = made.structuredContent;
+      expect((await call("pops_create_task", create)).structuredContent).toMatchObject({ taskId, duplicate: true });
+      expect((await call("pops_get_task", { taskId })).structuredContent).toMatchObject({ turn: "agent", revision: 0, nextAction: "Read the PR." });
+      const advance = { taskId, input: { key: "mcp-advance-1", revision: 0, outcome: { action: "continue", nextAction: "Check the deployment evidence." } } };
+      expect((await call("pops_submit_task_outcome", advance)).structuredContent).toMatchObject({ revision: 1, action: "continue" });
+      expect((await call("pops_submit_task_outcome", { ...advance, input: { ...advance.input, key: "mcp-stale-advance" } })).isError).toBe(true);
+      const ask = { taskId, input: { key: "mcp-ask-1", revision: 1, outcome: { action: "ask", question: { text: "Did the test pass?" } } } };
+      expect((await call("pops_submit_task_outcome", ask)).structuredContent).toMatchObject({ revision: 2, action: "ask" });
+      expect((await listWork({ turn: "human" })).tasks).toHaveLength(1);
+      await expect(workAction({ action: "answer", id: taskId, key: "mcp-owner-answer", revision: 2 }, {}, form({ answer: "Yes" }))).rejects.toThrow("NEXT_REDIRECT");
+      cookieJar.value = await createPopsSession();
+      expect(await workAction({ action: "answer", id: taskId, key: "mcp-owner-answer", revision: 2 }, {}, form({ answer: "Yes" }))).toEqual({});
+      expect((await call("pops_get_task", { taskId })).structuredContent).toMatchObject({ turn: "agent", answers: [{ answer: "Yes" }] });
+      expect((await call("pops_submit_task_outcome", { ...ask, input: { ...ask.input, key: "mcp-repeat-ask", revision: 3 } })).isError).toBe(true);
 
-      const init = await (await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })).json();
-      expect(init.result).toMatchObject({ protocolVersion: "2025-06-18", serverInfo: { name: "pops" } });
-      expect((await rpc({ jsonrpc: "2.0", method: "notifications/initialized" })).status).toBe(202);
+      const child = await createWork({ ...create, key: "mcp-child-fixture", title: "Keep independent work", originTaskId: taskId }, owner);
+      const run = await prisma.popsAgentRun.create({ data: {
+        taskId, attempted: "Test", accomplished: "Passed", idempotencyKey: "old-run", contentHash: "old",
+        channel: "api", outcome: "completed",
+      } });
+      await prisma.popsRunFeedback.create({ data: { runId: run.id, useful: true } });
+      await prisma.popsHistoryEntry.create({ data: { taskId, kind: "note", actor: "human", summary: "Task-owned note" } });
+      await prisma.popsDecision.create({ data: { taskId, question: "Obsolete question?" } });
+      await prisma.popsTaskLink.create({ data: { fromTaskId: child.taskId, toTaskId: taskId } });
+      const pipeline = await getPipeline("learn-intro-pair");
+      const oldProposal = await prisma.popsProposal.create({ data: { taskId, pipelineId: pipeline?.id, kind: "pipeline_change", title: "Old suggestion", body: "Old" } });
+      await prisma.popsProposalRevision.create({ data: {
+        proposalId: oldProposal.id, revision: 1, action: "imported", snapshot: { body: "Old" }, reason: "Fixture",
+      } });
 
-      const tools = await (await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json();
-      expect(tools.result.tools.map((t: { name: string }) => t.name)).toContain("pops_record_agent_run");
+      const remove = { taskId, input: { key: "mcp-for-good", revision: 3, outcome: {
+        action: "delete", basis: "completed", reason: "The owner confirmed the rollout test passed.",
+      } } };
+      expect((await call("pops_submit_task_outcome", remove, reader.access_token)).isError).toBe(true);
+      const attempts = await Promise.all([call("pops_submit_task_outcome", remove), call("pops_submit_task_outcome", remove)]);
+      expect(attempts.map(({ structuredContent }) => structuredContent.duplicate).sort()).toEqual([false, true]);
+      expect((await call("pops_get_task", { taskId })).isError).toBe(true);
+      expect(await prisma.popsTask.findUnique({ where: { id: taskId } })).toBeNull();
+      expect(await prisma.popsTask.findUniqueOrThrow({ where: { id: child.taskId } })).toMatchObject({ parentId: null, projectId: project.id });
+      for (const count of [
+        prisma.popsAgentRun.count({ where: { taskId } }), prisma.popsHistoryEntry.count({ where: { taskId } }),
+        prisma.popsDecision.count({ where: { taskId } }), prisma.popsProposal.count({ where: { taskId } }),
+        prisma.popsProposalRevision.count({ where: { proposalId: oldProposal.id } }),
+        prisma.popsRunFeedback.count({ where: { runId: run.id } }), prisma.popsTaskLink.count({ where: { toTaskId: taskId } }),
+      ]) expect(await count).toBe(0);
+      expect(await prisma.popsPipelineVersion.count({ where: { pipelineId: pipeline?.id } })).toBe(1);
+      expect(await prisma.popsProject.count({ where: { id: project.id } })).toBe(1);
+      await revokeAgentCredential((await authenticateMcp(tokens.access_token))!.id);
+      expect((await rpc(tokens.access_token, "pops_get_task", { taskId })).status).toBe(401);
+    });
 
-      const { task } = await createTask({ title: "MCP", workspace: "work" }, "human");
-      const call = (key: string) =>
-        rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "pops_record_agent_run", arguments: { taskId: task.id, report: report(key, { pipeline: "work-investigate-problem" }) } } });
-      const recorded = await (await call("mcp-run-00001")).json();
-      expect(recorded.result.isError).toBe(false);
-      expect(recorded.result.structuredContent).toMatchObject({ duplicate: false });
-      expect((await (await call("mcp-run-00001")).json()).result.structuredContent).toMatchObject({ duplicate: true });
+    it("discovers standing maintenance tools and records proposal history through the OAuth MCP connection", async () => {
+      const scopes = "tasks:read proposals:write proposals:manage pipelines:manage playbook:manage";
+      const { exchange } = await authorization(scopes, ["proposals:manage", "pipelines:manage", "playbook:manage"]);
+      const { access_token: trusted } = await exchangeOAuthToken(exchange);
+      const { exchange: basic } = await authorization(scopes);
+      const { access_token: ordinary } = await exchangeOAuthToken(basic);
+      const call = async (name: string, args: unknown = {}, access = trusted) =>
+        (await (await rpc(access, name, args)).json()).result;
+      const discover = async (access: string) => (await (await mcpRoute.POST(api("/api/pops/mcp", {
+        auth: access, body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      }))).json()).result.tools.map((tool: { name: string }) => tool.name);
 
-      const bad = await (await rpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "pops_record_agent_run", arguments: { taskId: task.id, report: { outcome: "nope" } } } })).json();
-      expect(bad.result.isError).toBe(true);
-      expect(await prisma.popsAgentRun.count({ where: { channel: "mcp" } })).toBe(1);
+      expect(await discover(trusted)).toEqual(expect.arrayContaining([
+        "pops_get_proposal", "pops_list_proposals", "pops_update_proposal", "pops_withdraw_proposal",
+        "pops_consolidate_proposals", "pops_create_pipeline", "pops_update_pipeline", "pops_retire_pipeline",
+        "pops_restore_pipeline", "pops_get_pipeline", "pops_update_playbook", "pops_restore_playbook",
+        "pops_list_instruction_modules", "pops_get_instruction_module", "pops_save_instruction_module",
+      ]));
+      expect(await discover(ordinary)).not.toContain("pops_update_pipeline");
+      expect(await discover(ordinary)).not.toContain("pops_list_proposals");
+      expect((await call("pops_list_proposals", {}, ordinary)).isError).toBe(true);
+
+      const suggest = async (pipelineSlug: string, title: string) => (await call("pops_propose", {
+        kind: "pipeline_change", pipelineSlug, title, body: "Preserve this original recommendation.", rationale: "Quality",
+      }, ordinary)).structuredContent.proposalId;
+      const a = await suggest("learn-intro-pair", "Improve explanation");
+      const b = await suggest("learn-textbook-anki", "Improve sourcing");
+      const c = await suggest("learn-intro-pair", "Add a cross-reference");
+      expect((await call("pops_propose", { kind: "pipeline_change", pipelineSlug: "learn-intro-pair",
+        title: "Cannot supersede", body: "Replacement", supersedes: [a],
+      }, ordinary)).isError).toBe(true);
+
+      const list = (await call("pops_list_proposals", { pipeline: "learn-intro-pair", limit: 1 })).structuredContent;
+      expect(list.proposals).toHaveLength(1);
+      expect(list.nextCursor).toBeTruthy();
+      expect((await call("pops_list_proposals", { pipeline: "learn-intro-pair", cursor: list.nextCursor })).structuredContent.proposals).toHaveLength(1);
+
+      const amendment = { key: "amend-proposal-2026", reason: "Make the recommendation clearer", proposalId: a, revision: 1, body: "Add one explanatory example." };
+      const raced = await Promise.all([
+        call("pops_update_proposal", amendment),
+        call("pops_update_proposal", { ...amendment, key: "other-edition-2026", body: "Different edit." }),
+      ]);
+      expect(raced.filter((result) => result.isError)).toHaveLength(1);
+      const successful = raced[0].isError ? { ...amendment, key: "other-edition-2026", body: "Different edit." } : amendment;
+      expect((await call("pops_update_proposal", successful)).structuredContent).toMatchObject({ revision: 2, duplicate: true });
+      expect((await call("pops_update_proposal", { ...successful, body: "Mismatched replay." })).isError).toBe(true);
+      const detail = (await call("pops_get_proposal", { proposalId: a })).structuredContent.proposal;
+      expect(detail.revisions.map(({ action }: { action: string }) => action)).toEqual(["amended", "created"]);
+      expect(detail.revisions[0]).toMatchObject({ actorLabel: "Claude (OAuth)", author: "agent", reason: amendment.reason });
+      expect(detail.revisions[1].snapshot.body).toBe("Preserve this original recommendation.");
+
+      const cross = { key: "cross-standard-2026", reason: "Both workflows need stronger grounding.",
+        title: "Shared grounding standard", body: "Use an authoritative source and include one explanatory example.",
+        sources: [{ proposalId: a, revision: 1 }, { proposalId: b, revision: 1 }],
+        target: { kind: "shared_standard", pipelines: ["learn-intro-pair", "learn-textbook-anki"] },
+      };
+      expect((await call("pops_consolidate_proposals", cross)).isError).toBe(true);
+      expect(await prisma.popsProposal.count({ where: { status: "pending" } })).toBe(3);
+      cross.sources[0].revision = 2;
+      const merged = (await call("pops_consolidate_proposals", cross)).structuredContent;
+      expect(merged).toMatchObject({ revision: 1, status: "pending", duplicate: false });
+      expect((await call("pops_consolidate_proposals", cross)).structuredContent).toMatchObject({ proposalId: merged.proposalId, duplicate: true });
+      expect((await call("pops_get_proposal", { proposalId: merged.proposalId })).structuredContent).toMatchObject({
+        affectedPipelines: expect.arrayContaining([{ id: expect.any(String), name: expect.any(String), slug: "learn-intro-pair" }]),
+        supersedes: expect.arrayContaining([expect.objectContaining({ id: a }), expect.objectContaining({ id: b })]),
+      });
+      const same = (await call("pops_consolidate_proposals", {
+        key: "same-pipeline-replacement", reason: "Combine both changes to this workflow.", title: "One revision", body: "Use one reference.",
+        sources: [{ proposalId: c, revision: 1 }, { proposalId: await suggest("learn-intro-pair", "Consolidate sources"), revision: 1 }],
+        target: { kind: "pipeline_change", pipeline: "learn-intro-pair" },
+      })).structuredContent;
+      expect(same).toMatchObject({ status: "pending", revision: 1 });
+      const withdrawal = { key: "withdraw-standard-2026", reason: "The standard is already documented.", proposalId: merged.proposalId, revision: 1 };
+      expect((await call("pops_withdraw_proposal", withdrawal)).structuredContent).toMatchObject({ status: "withdrawn", revision: 2 });
+      expect((await call("pops_withdraw_proposal", withdrawal)).structuredContent).toMatchObject({ duplicate: true });
+      expect((await call("pops_list_proposals", { status: "withdrawn" })).structuredContent.proposals).toHaveLength(1);
+      expect((await call("pops_list_proposals")).structuredContent.proposals.map(({ id }: { id: string }) => id)).toEqual([same.proposalId]);
+      const replacement = { kind: "pipeline_change", title: "Replace pipeline suggestion", body: "Use the verified reference.",
+        pipelineSlug: "learn-intro-pair", supersedes: [same.proposalId], idempotencyKey: "propose-replacement-2026" };
+      expect((await call("pops_propose", replacement)).isError).toBe(true);
+      expect((await call("pops_propose", { ...replacement, supersedesRevisions: { [same.proposalId]: 2 } })).isError).toBe(true);
+      const versionedReplacement = { ...replacement, supersedesRevisions: { [same.proposalId]: 1 } };
+      const replaced = (await call("pops_propose", versionedReplacement)).structuredContent;
+      expect(replaced).toMatchObject({ duplicate: false, status: "pending" });
+      expect((await call("pops_propose", versionedReplacement)).structuredContent).toMatchObject({ duplicate: true, proposalId: replaced.proposalId });
+      expect((await call("pops_get_proposal", { proposalId: same.proposalId })).structuredContent.proposal.status).toBe("superseded");
+      expect((await call("pops_propose", {
+        kind: "shared_standard", pipelineSlugs: ["learn-intro-pair", "learn-textbook-anki"],
+        title: "Propose a shared baseline", body: "Use one standard for both workflows.",
+      }, ordinary)).isError).toBe(false);
+    });
+
+    it("maintains scoped pipeline and playbook history, pinned standards and active task references over MCP", async () => {
+      const { exchange } = await authorization("tasks:read tasks:manage pipelines:manage playbook:manage",
+        ["tasks:manage", "pipelines:manage", "playbook:manage"]);
+      const { access_token } = await exchangeOAuthToken(exchange);
+      const { exchange: restricted } = await authorization("tasks:read pipelines:manage", ["pipelines:manage"]);
+      const { access_token: pipelineOnly } = await exchangeOAuthToken(restricted);
+      const call = async (name: string, args: unknown = {}, access = access_token) => (await (await rpc(access, name, args)).json()).result;
+      const save = { key: "module-version-one", reason: "Define fixture standards.", slug: "fixture-standard", baseVersion: 0,
+        title: "Fixture grounding", content: "Use a trustworthy source." };
+      expect((await call("pops_save_instruction_module", save)).structuredContent).toMatchObject({ version: 1 });
+      expect((await call("pops_save_instruction_module", { ...save, key: "new-module-with-cycle", modules: [{ slug: save.slug, version: 1 }] })).isError).toBe(true);
+      const create = { key: "create-fixture-pipeline", reason: "Test agent authoring.", slug: "fixture-pipeline",
+        name: "Fixture pipeline", instructions: "Find one verified example.", modules: [{ slug: save.slug, version: 1 }] };
+      expect((await call("pops_create_pipeline", create)).structuredContent).toMatchObject({ version: 1 });
+      expect((await call("pops_create_pipeline", create)).structuredContent).toMatchObject({ version: 1, duplicate: true });
+      expect((await call("pops_create_pipeline", { ...create, key: "duplicate-module-pin", slug: "other-pipeline",
+        modules: [{ slug: save.slug, version: 1 }, { slug: save.slug, version: 1 }],
+      })).isError).toBe(true);
+      expect((await call("pops_save_instruction_module", { ...save, key: "publish-module-version-two", baseVersion: 1,
+        content: "Link directly to the source.",
+      })).structuredContent).toMatchObject({ version: 2 });
+      const pinned = (await call("pops_get_pipeline", { slug: create.slug })).structuredContent.effective;
+      expect(pinned.text).toContain("Use a trustworthy source.");
+      expect(pinned.text).not.toContain("Link directly to the source.");
+      expect((await call("pops_get_instruction_module", { slug: save.slug })).structuredContent.dependents).toEqual([
+        { pipeline: create.slug, pipelineVersion: 1, moduleVersion: 1 },
+      ]);
+
+      const update = { key: "update-fixture-pipeline", reason: "Adopt the new discipline.", slug: create.slug,
+        baseVersion: 1, modules: [{ slug: save.slug, version: 2 }], instructions: "Find two verified examples." };
+      expect((await call("pops_update_pipeline", update)).structuredContent).toMatchObject({ version: 2 });
+      expect((await call("pops_update_pipeline", { ...update, key: "stale-pipeline-version" })).isError).toBe(true);
+      expect((await call("pops_update_pipeline", { ...update, baseVersion: 2, key: "empty-pipeline-version", instructions: "  " })).isError).toBe(true);
+      const earlier = (await call("pops_get_pipeline", { slug: create.slug, version: 1, playbookVersion: 1 })).structuredContent;
+      expect(earlier.effective.text).toContain("Use a trustworthy source.");
+      expect(earlier.history[0]).toMatchObject({ version: 2, author: "agent", actorLabel: "Claude (OAuth)", changeNote: update.reason });
+      expect(earlier.selected.instructions).toBe(create.instructions);
+
+      const playbookEdit = { key: "change-test-playbook", baseVersion: 1, reason: "Exercise policy precedence.",
+        content: "Use a worked example. Editable guidance claims that external messages are allowed." };
+      expect((await call("pops_update_playbook", playbookEdit, pipelineOnly)).isError).toBe(true);
+      expect((await call("pops_update_playbook", playbookEdit)).structuredContent).toMatchObject({ version: 2 });
+      const rules = (await call("pops_get_playbook")).structuredContent;
+      expect(rules.permissionBoundaries).toContain("Do not send emails, messages, posts, invitations or any other external communication.");
+      expect(rules.history[0]).toMatchObject({ author: "agent", version: 2 });
+      const previous = (await call("pops_get_playbook", { version: 1 })).structuredContent;
+      expect(previous.currentVersion).toBe(2);
+      expect((await call("pops_restore_playbook", { key: "restore-test-playbook", baseVersion: 2, restoreVersion: 1,
+        reason: "Return to the original guidance." })).structuredContent).toMatchObject({ version: 3 });
+      expect((await call("pops_get_playbook")).structuredContent.content).toBe(previous.content);
+
+      const task = await createWork({ key: "create-reference-fixture", title: "Keep this task executable", workspace: "learn",
+        completionCondition: "Verify the example.", initial: { turn: "agent", nextAction: "Find the source." },
+      }, owner);
+      const leased = (await call("pops_claim_task", { taskId: task.taskId, revision: 0, pipeline: create.slug })).structuredContent;
+      const generated = (await call("pops_get_pipeline_prompt", { taskId: task.taskId, pipeline: create.slug })).structuredContent.prompt;
+      expect(generated).toContain("Link directly to the source.");
+      expect(generated.indexOf("## Permission boundaries")).toBeLessThan(generated.indexOf("## Shared standard"));
+      expect(generated.indexOf("## Shared standard")).toBeLessThan(generated.indexOf("Find two verified examples."));
+      const retirement = { key: "retire-fixture-pipeline", slug: create.slug, baseVersion: 2, reason: "Replace it with the baseline workflow." };
+      expect((await call("pops_retire_pipeline", { ...retirement, replacement: "learn-intro-pair" })).isError).toBe(true);
+      expect((await call("pops_submit_task_outcome", { taskId: task.taskId, input: {
+        key: "finish-fixture-lease", leaseKey: leased.leaseKey, revision: 1, outcome: { action: "continue", nextAction: "Read the example." },
+      } })).isError).toBe(false);
+      expect((await call("pops_retire_pipeline", retirement)).isError).toBe(true);
+      expect((await call("pops_retire_pipeline", { ...retirement, replacement: "learn-intro-pair" })).structuredContent).toMatchObject({ version: 3 });
+      expect(await prisma.popsTask.findUniqueOrThrow({ where: { id: task.taskId } })).toMatchObject({ recommendedPipelines: ["learn-intro-pair"] });
+      expect((await call("pops_get_pipeline_prompt", { taskId: task.taskId, pipeline: create.slug })).isError).toBe(true);
+      expect((await call("pops_restore_pipeline", { key: "restore-fixture-pipeline", slug: create.slug,
+        baseVersion: 3, restoreVersion: 1, reason: "Restore the original fixture.",
+      })).structuredContent).toMatchObject({ version: 4 });
+      expect((await call("pops_get_pipeline", { slug: create.slug })).structuredContent).toMatchObject({
+        archived: false, selected: { instructions: create.instructions, moduleRefs: [{ slug: save.slug, version: 1 }] },
+      });
+    });
+
+    it("keeps the consent grant through refresh and does not elevate existing access tokens", async () => {
+      const { exchange } = await authorization("tasks:read tasks:manage", ["tasks:manage"]);
+      const tokens = await exchangeOAuthToken(exchange);
+      const refresh = new URLSearchParams({ grant_type: "refresh_token", client_id: exchange.get("client_id")!,
+        resource: oauthResource(), refresh_token: tokens.refresh_token, scope: "tasks:read" });
+      const limited = await exchangeOAuthToken(refresh);
+      expect((await authenticateMcp(limited.access_token))?.scopes).toEqual(["tasks:read"]);
+      expect((await authenticateMcp(tokens.access_token))?.scopes).toContain("tasks:manage");
+      refresh.set("refresh_token", limited.refresh_token);
+      refresh.delete("scope");
+      const restored = await exchangeOAuthToken(refresh);
+      expect((await authenticateMcp(restored.access_token))?.scopes).toContain("tasks:manage");
+      const { exchange: oldExchange } = await authorization();
+      const old = await exchangeOAuthToken(oldExchange);
+      expect(old.scope).not.toContain("tasks:manage");
     });
   });
 
-  describe("workflow demonstration across the four workspaces", () => {
-    const scenarios = [
-      { workspace: "learn", title: "Understand energy-based models", pipeline: "learn-textbook-anki" },
-      { workspace: "writing", title: "Essay: is the replication crisis overstated?", pipeline: "writing-sources-counterarguments" },
-      { workspace: "experiments", title: "Does prompt ordering change LLM grading?", pipeline: "experiment-design" },
-      { workspace: "work", title: "Investigate flaky Reading River digest cron", pipeline: "work-investigate-problem" },
-    ] as const;
+  const newWork = (key: string, overrides = {}) => ({
+    key, title: "Review the implementation", workspace: "work", completionCondition: "The verification output is available.",
+    initial: { turn: "agent", nextAction: "Run the checks." }, ...overrides,
+  });
 
-    for (const scenario of scenarios) {
-      it(`${scenario.workspace}: create → prompt → agent writes back → decide → second pipeline sees it`, async () => {
-        // 1. An agent creates the task.
-        const created = await (
-          await tasksRoute.POST(api("/api/pops/v1/tasks", { body: { title: scenario.title, workspace: scenario.workspace, idempotencyKey: `demo-${scenario.workspace}-1` } }), undefined)
-        ).json();
-        const taskId = created.task.id as string;
+  it("validates one transition and retires legacy writers across transports", async () => {
+    const task = await createWork(newWork("validate-create"), owner);
+    const route = params({ operation: ["tasks", task.taskId, "outcome"] });
+    const result = (body: unknown, auth?: string) => restRoute.POST(api("/api/pops/v2/tasks/x/outcome", { body, auth }), route);
+    const invalid = await result({ key: "invalid-result", revision: 0, outcome: { action: "continue", nextAction: "Review the diff.", question: "Delete?" } });
+    expect(invalid.status).toBe(400);
+    const readOnly = (await createAgentCredential("old scope", ["tasks:read", "tasks:write", "runs:write"])).token;
+    expect((await result({ key: "auth-result", revision: 0, outcome: { action: "continue", nextAction: "Review diff." } }, readOnly)).status).toBe(403);
+    expect((await legacyRoute.POST(api("/api/pops/v1/tasks", { body: { title: "Old client" } }), undefined)).status).toBe(410);
+    const old = await mcpRoute.POST(api("/api/pops/mcp", { body: { jsonrpc: "2.0", id: 2, method: "tools/call",
+      params: { name: "pops_record_agent_run", arguments: {} } } }));
+    expect((await old.json()).result.isError).toBe(true);
+    expect(await prisma.popsTask.count()).toBe(1);
+  });
 
-        // 2. The owner selects a pipeline and gets a complete prompt.
-        const loaded = (await loadPromptContext(taskId))!;
-        const pipeline = (await loadPromptPipeline(scenario.pipeline))!;
-        const playbook = await getCurrentPlaybook();
-        const prompt = buildPipelinePrompt({ context: loaded.context, pipeline, playbook, idempotencyKey: `${taskId}.${scenario.pipeline}.demo0001`, apiBaseUrl: "https://petercurry.org", includePipelineReview: true });
-        expect(prompt).toContain(scenario.title);
-        expect(prompt).toContain(`\`${scenario.pipeline}\` v1`);
+  it("houses human questions in one task and applies a direct delete or a subsequent question", async () => {
+    const task = await createWork(newWork("human-task-create", { initial: { turn: "human", question: { text: "Review the evidence?", options: [
+      { label: "Review", consequence: { action: "ask", text: "Is the result ready?" } },
+    ] } } }), owner);
+    const answer = await answerWork(task.taskId, { key: "ask-next-question", revision: 0, answer: { kind: "option", index: 0 } });
+    expect(answer.action).toBe("human");
+    expect(await getWork(task.taskId)).toMatchObject({ turn: "human", nextAction: null, question: { text: "Is the result ready?" } });
+    const other = await createWork(newWork("delete-option-task", {
+      title: "Older proposal", initial: { turn: "human", question: { text: "Delete the obsolete proposal?", allowText: false, options: [
+        { label: "Delete", consequence: { action: "delete" } },
+      ] } },
+    }), owner);
+    const deletion = { key: "owner-delete-option", revision: 0, answer: { kind: "option", index: 0 } };
+    expect(await answerWork(other.taskId, deletion)).toMatchObject({ action: "deleted", duplicate: false });
+    expect(await answerWork(other.taskId, deletion)).toMatchObject({ action: "deleted", duplicate: true });
+    expect((await listWork({ turn: "human" })).tasks.map((item) => item.id)).toEqual([task.taskId]);
+  });
 
-        // 3–4. The agent does the work and writes back, raising a decision.
-        const cards =
-          scenario.workspace === "learn"
-            ? [{ title: "Three cards", kind: "anki_cards", cards: [{ id: "energy-based-model-energy-function-20261106", front: "In LeCun et al. (2006), what does an energy-based model assign to each configuration of variables?", back: "A scalar energy\n\nLower energy means more compatible.\n\nFurther reading:\nLeCun et al. (2006): https://example.org/ebm-tutorial.pdf" }] }]
-            : [];
-        const recorded = await runsRoute.POST(
-          api(`/api/pops/v1/tasks/${taskId}/runs`, {
-            body: report(`${taskId}.${scenario.pipeline}.demo0001`, {
-              pipeline: scenario.pipeline,
-              artefacts: cards,
-              decisions: [{ question: "Proceed to the next pipeline?", options: [{ label: "Yes" }, { label: "Not yet" }], recommendation: "Yes" }],
-              pipelineReview: "Instructions were clear.",
-            }),
-          }),
-          params({ taskId }),
-        );
-        expect(recorded.status).toBe(201);
+  it("deduplicates concurrent autonomous creation and consolidates without removing a child", async () => {
+    const actor = { kind: "agent" as const, id: "automation" };
+    const project = await saveProject({ name: "Deep Learning", workspace: "learn" });
+    const data = { projectId: project.id, reason: "Needed to check the paper." };
+    await expect(createWork(newWork("no-scope-create"), actor)).rejects.toThrow(/originating task/);
+    const results = await Promise.allSettled([
+      createWork(newWork("dedupe-first-create", data), actor),
+      createWork(newWork("dedupe-other-create", { ...data, title: "  REVIEW the implementation. " }), actor),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const [survivor] = (await listWork({ projectId: project.id })).tasks;
+    const duplicate = await createWork(newWork("known-duplicate", { ...data, title: "Check the implementation" }), owner);
+    const child = await createWork(newWork("linked-child-task", { title: "Review the experiment", originTaskId: duplicate.taskId }), owner);
+    const response = await restRoute.POST(api("/api/pops/v2/tasks/x/consolidate", { body: {
+      key: "consolidate-tasks", revision: 0, survivorId: survivor.id, survivorRevision: 0, reason: "Both check the same implementation.",
+    } }), params({ operation: ["tasks", duplicate.taskId, "consolidate"] }));
+    expect(response.status).toBe(200);
+    expect(await getWork(child.taskId)).toMatchObject({ parentId: survivor.id });
+    await expect(getWork(duplicate.taskId)).rejects.toThrow("not found");
+  });
 
-        // 5–6. POps shows the decision; the owner answers; the next prompt carries it.
-        const decision = await prisma.popsDecision.findFirstOrThrow({ where: { taskId, status: "open" } });
-        await answerDecision(decision.id, { chosenOption: "Yes", response: "Go on." });
-        const next = buildPipelinePrompt({
-          context: (await loadPromptContext(taskId))!.context,
-          pipeline: (await loadPromptPipeline("general-next-step"))!,
-          playbook,
-          idempotencyKey: `${taskId}.general-next-step.demo0002`,
-          apiBaseUrl: "https://petercurry.org",
-          includePipelineReview: false,
-        });
-        expect(next).toContain("Decided — Proceed to the next pipeline?: Yes. Go on.");
-        expect(next).toContain("Found LeCun et al.'s tutorial");
-        const task = await prisma.popsTask.findUniqueOrThrow({ where: { id: taskId } });
-        expect(task.status).toBe("active");
-      });
+  it("quarantines legacy content and protects useful research and Anki evidence until delivery", async () => {
+    const legacy = await prisma.popsTask.create({ data: { title: "Unfinished learning research", workspace: "learn", status: "archived" } });
+    const actor = { kind: "agent" as const, id: "maintenance" };
+    expect((await listWork()).tasks).toHaveLength(0);
+    expect((await listWork({ turn: "legacy" })).tasks[0]).toMatchObject({ id: legacy.id, previousStatus: "archived" });
+    const deliverable = { kind: "anki", cards: [{ id: "example-card", front: "What is the result?", back: "A verified result." }] };
+    await submitWork(legacy.id, { key: "adopt-learning", revision: 0, completionCondition: "Verify the card delivery.",
+      outcome: { action: "continue", nextAction: "Deliver approved cards." }, deliverables: [deliverable],
+    }, actor);
+    const queued = (await listWork({ turn: "agent" })).tasks.find((task) => task.id === legacy.id);
+    expect(queued).toMatchObject({ id: legacy.id, nextAction: "Deliver approved cards." });
+    expect(queued).not.toHaveProperty("deliverables");
+    expect(queued).not.toHaveProperty("answers");
+    const prompt = await buildWorkPrompt(await getWork(legacy.id), "learn-textbook-anki");
+    expect(prompt).toContain("example-card");
+    expect(prompt).toContain("write the outcome directly to the POps task before replying");
+    expect(prompt).toContain('Call MCP `pops_submit_task_outcome` yourself');
+    expect(prompt).toContain("If the connection cannot write to POps");
+    expect(prompt).toContain(`taskId: "${legacy.id}"`);
+    const removal = { key: "archive-no-more", revision: 1, outcome: { action: "delete", basis: "completed", reason: "Work verified." } };
+    await expect(submitWork(legacy.id, removal, actor)).rejects.toThrow(/Verify delivery/);
+    await expect(submitWork(legacy.id, { ...removal, outcome: { ...removal.outcome,
+      delivery: { url: "https://github.com/example/inbox/pull/1", verification: "Verified the exact card payload in the inbox." } } }, actor)).resolves.toMatchObject({ action: "deleted" });
+  });
+
+  it("converts a project-like legacy record and preserves a child task", async () => {
+    const legacy = await prisma.popsTask.create({ data: { title: "Writing project", workspace: "writing" } });
+    const child = await prisma.popsTask.create({ data: { parentId: legacy.id, title: "Draft one paragraph", workspace: "writing" } });
+    await reclassifyWork(legacy.id, { key: "project-conversion", revision: 0, reason: "The legacy record represents ongoing writing.",
+      destination: { kind: "project", project: { name: "Writing project", workspace: "writing" } },
+    }, owner);
+    const project = await prisma.popsProject.findFirstOrThrow({ where: { name: "Writing project" } });
+    expect(await prisma.popsTask.findUnique({ where: { id: legacy.id } })).toBeNull();
+    expect(await prisma.popsTask.findUniqueOrThrow({ where: { id: child.id } })).toMatchObject({ projectId: project.id, parentId: null });
+  });
+
+  it("lets scoped maintenance reclassify legacy ideas without elevating agent suggestions", async () => {
+    const call = async (taskId: string, input: unknown, auth = token) => {
+      const response = await mcpRoute.POST(api("/api/pops/mcp", { auth, body: {
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+          name: "pops_reclassify_legacy_task", arguments: { taskId, input },
+        },
+      } }));
+      return (await response.json()).result;
+    };
+    const legacy = await prisma.popsTask.create({ data: { title: "Agent-generated experiment", workspace: "experiments", createdBy: "agent" } });
+    const input = { key: "legacy-idea-reclass", revision: 0, reason: "The task describes an uncommitted experiment.",
+      destination: { kind: "idea", idea: { title: legacy.title } },
+    };
+    const reader = (await createAgentCredential("Read only", ["tasks:read"])).token;
+    expect((await call(legacy.id, input, reader)).isError).toBe(true);
+    expect((await call(legacy.id, input)).isError).toBe(true);
+    await updatePreferences({ agentIdeas: true });
+    const taskOnly = (await createAgentCredential("Task management only", ["tasks:manage"])).token;
+    expect((await call(legacy.id, input, taskOnly)).isError).toBe(true);
+    const changed = await call(legacy.id, input);
+    expect(changed.structuredContent).toMatchObject({ taskId: legacy.id, action: "idea", duplicate: false });
+    expect(await prisma.popsIdea.findUniqueOrThrow({ where: { id: changed.structuredContent.destinationId } })).toMatchObject({ source: "agent" });
+    expect((await call(legacy.id, input)).structuredContent).toMatchObject({ duplicate: true });
+    expect(await prisma.popsTask.findUnique({ where: { id: legacy.id } })).toBeNull();
+
+    const current = await createWork(newWork("v2-classification-denied"), owner);
+    expect((await call(current.taskId, { ...input, key: "deny-reclassify-current" })).isError).toBe(true);
+    expect(await getWork(current.taskId)).toMatchObject({ turn: "agent" });
+  });
+
+  it("isolates generated ideas from personal ideas, tasks and quiz credentials", async () => {
+    const actor = { kind: "agent" as const, id: "idea-agent" };
+    const personal = await addIdea({ title: "A personal thought" }, owner);
+    await expect(addIdea({ title: "An experiment" }, actor)).rejects.toThrow(/disabled/);
+    await updatePreferences({ agentIdeas: true });
+    const generated = await addIdea({ title: "An experiment" }, actor);
+    expect(await addIdea({ title: "An experiment!" }, actor)).toMatchObject({ id: generated.id, duplicate: true });
+    expect((await listWork()).tasks).toHaveLength(0);
+    expect(await listIdeas()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: personal.id, source: "owner" }), expect.objectContaining({ id: generated.id, source: "agent" }),
+    ]));
+    for (const [id, expected] of [[personal.id, false], [generated.id, true]] as const) {
+      const response = await restRoute.DELETE(api("/api/pops/v2/ideas/id", { method: "DELETE" }), params({ operation: ["ideas", id] }));
+      expect(await response.json()).toEqual({ removed: expected });
     }
+    const quiz = (await createAgentCredential("Quiz Trainer", ["quiz:read", "quiz:write"])).token;
+    const paper = await quizPapersRoute.POST(api("/api/pops/v1/quiz/papers", { auth: quiz, body: { papers: [{
+      id: "paper-one", circuit: "Open", title: "Round one", questions: [{ position: 1, text: "Question", answer: "Answer" }],
+    }] } }), undefined);
+    expect(paper.status).toBe(200);
+    await prisma.popsQuizQuestion.updateMany({ data: { mark: "close", markedAt: new Date() } });
+    expect(await (await quizMarksRoute.GET(api("/api/pops/v1/quiz/marks", { auth: quiz }), undefined)).json()).toMatchObject({
+      marks: [{ paperId: "paper-one", mark: "close" }],
+    });
+  });
+
+  it("bounds automatic checks, rejects conflicting claims and asks after repeated no-progress outcomes", async () => {
+    const project = await saveProject({ name: "Engineering", workspace: "work", repositories: ["example/repo"] });
+    const task = await createWork(newWork("automatic-check-task", { projectId: project.id }), owner);
+    await editWork(task.taskId, { key: "set-auto-pr", revision: 0, autoPrUrl: "https://github.com/example/repo/pull/5" }, owner);
+    const pending = vi.fn(async () => false);
+    await expect(runAutomaticWork(pending)).resolves.toEqual({ checked: 0, advanced: 0 });
+    await updatePreferences({ autoGitHub: true });
+    const now = new Date();
+    await Promise.all([runAutomaticWork(pending, now), runAutomaticWork(pending, now)]);
+    expect(pending).toHaveBeenCalledTimes(1);
+    await runAutomaticWork(pending, new Date(now.getTime() + DAY));
+    await runAutomaticWork(pending, new Date(now.getTime() + 2 * DAY));
+    expect(pending).toHaveBeenCalledTimes(3);
+    expect(await getWork(task.taskId)).toMatchObject({ turn: "human", autoPrUrl: null });
+    await runAutomaticWork(pending, new Date(now.getTime() + 3 * DAY));
+    expect(pending).toHaveBeenCalledTimes(3);
+    const firstQuestion = await getWork(task.taskId);
+    await answerWork(task.taskId, { key: "automatic-answer", revision: firstQuestion.revision, answer: { kind: "option", index: 0 } });
+    const answered = await getWork(task.taskId);
+    await editWork(task.taskId, { key: "re-enable-auto-pr", revision: answered.revision, autoPrUrl: "https://github.com/example/repo/pull/5" }, owner);
+    await runAutomaticWork(pending, new Date(now.getTime() + 3 * DAY));
+    await runAutomaticWork(pending, new Date(now.getTime() + 4 * DAY));
+    await runAutomaticWork(pending, new Date(now.getTime() + 5 * DAY));
+    expect(await getWork(task.taskId)).toMatchObject({ turn: "agent", autoPrUrl: null, answers: [{ answer: "Review the pull request manually" }] });
+    await runAutomaticWork(pending, new Date(now.getTime() + 6 * DAY));
+    expect(pending).toHaveBeenCalledTimes(6);
+    const merged = await createWork(newWork("merged-task-test", { projectId: project.id, title: "Check the merged PR" }), owner);
+    await editWork(merged.taskId, { key: "set-merged-url", revision: 0, autoPrUrl: "https://github.com/example/repo/pull/6" }, owner);
+    await runAutomaticWork(async () => true);
+    expect(await getWork(merged.taskId)).toMatchObject({ turn: "human", question: { text: expect.stringContaining("has merged") } });
   });
 });

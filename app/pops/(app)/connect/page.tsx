@@ -1,26 +1,23 @@
+import { obsidianEnabled } from "@/lib/pops/obsidian-config";
 import { revokeCredentialAction } from "@/app/pops/actions";
 import { NewCredential } from "@/components/pops/NewCredential";
 import { siteBaseUrl } from "@/lib/pops/agent-ops";
-import { AGENT_SCOPES } from "@/lib/pops/constants";
+import { CURRENT_AGENT_SCOPES } from "@/lib/pops/constants";
 import { getPopsDb } from "@/lib/pops/db";
 import { ago, formatDate } from "@/lib/pops/format";
 
 export const metadata = { title: "Connect" };
 
 const ENDPOINTS = [
-  ["GET", "/api/pops/v1/tasks", "List tasks (?workspace, ?status, ?tag)"],
-  ["POST", "/api/pops/v1/tasks", "Create a task (idempotencyKey optional)"],
-  ["GET", "/api/pops/v1/tasks/{id}", "Task context: runs, decisions, notes, pipelines"],
-  ["PATCH", "/api/pops/v1/tasks/{id}", "Edit title, description, or tags (read task.updatedAt first)"],
-  ["GET", "/api/pops/v1/tasks/{id}/prompt?pipeline=slug", "Full pipeline prompt"],
-  ["POST", "/api/pops/v1/tasks/{id}/runs", "Record an agent run (idempotent)"],
-  ["POST", "/api/pops/v1/tasks/{id}/decisions", "Ask for a decision"],
-  ["POST", "/api/pops/v1/runs/{id}/feedback", "Relay your feedback"],
-  ["POST", "/api/pops/v1/proposals", "Suggest a pipeline or playbook change"],
-  ["GET", "/api/pops/v1/pipelines", "Pipeline templates"],
-  ["GET", "/api/pops/v1/playbook", "Current playbook"],
-  ["POST", "/api/pops/v1/quiz/papers", "Upload parsed quiz papers for marking (quiz:write)"],
-  ["GET", "/api/pops/v1/quiz/marks?since=ISO", "Quiz marks changed since a time (quiz:read)"],
+  ["GET", "/api/pops/v2/tasks", "List tasks by turn, workspace or project"],
+  ["GET", "/api/pops/v2/tasks/{id}", "Current task and its evidence"],
+  ["POST", "/api/pops/v2/tasks", "Create necessary task work"],
+  ["PATCH", "/api/pops/v2/tasks/{id}", "Update task details with its current revision"],
+  ["POST", "/api/pops/v2/tasks/{id}/outcome", "Apply one outcome"],
+  ["GET", "/api/pops/v2/projects", "Projects and repositories"],
+  ["GET", "/api/pops/v2/ideas", "Read ideas"],
+  ["POST", "/api/pops/v1/quiz/papers", "Upload quiz papers (quiz:write)"],
+  ["GET", "/api/pops/v1/quiz/marks", "Read quiz marks (quiz:read)"],
 ];
 
 export default async function ConnectPage() {
@@ -31,7 +28,7 @@ export default async function ConnectPage() {
   return (
     <>
       <h1>Connect</h1>
-      <p className="pops-lede">Connect agents to create tasks and write results back from chat. You control task completion and playbook changes.</p>
+      <p className="pops-lede">Grant a trusted connection standing permission to advance, ask about, consolidate or permanently delete tasks.</p>
 
       <h2>Ways to connect</h2>
       <ol className="pops-list" style={{ borderTop: "var(--pops-rule)" }}>
@@ -39,25 +36,25 @@ export default async function ConnectPage() {
           <strong>Agents via MCP.</strong>{" "}
           <span className="pops-muted">Add a custom MCP connector using <code>{base}/api/pops/mcp</code>, choose OAuth with automatic client registration, then sign in to POps and allow the connection. No API key is needed.</span>
           <p className="pops-muted">In your agent app, add a custom connector with this URL and choose automatic registration (in Claude: Customize &rarr; Connectors &rarr; Add custom connector, then &ldquo;Register automatically&rdquo;). Enable POps in your conversation.</p>
-          <p className="pops-muted">Try: &ldquo;Create a task in my Writing workspace to research my next essay.&rdquo; You can also ask your agent to edit a task&rsquo;s title, description, or tags, or add results. Each connection appears below and can be revoked separately.</p>
+          <p className="pops-muted">Reconnect existing clients and refresh their tools. On the consent page, select the standing task-management permission. Each connection can be revoked separately below.</p>
         </li>
         <li>
           <strong>OpenAPI action.</strong>{" "}
           <span className="pops-muted">
-            Import <code>{base}/api/pops/v1/openapi.json</code> as an action, choosing API key, then Bearer, using a credential below.
+            Import <code>{base}/api/pops/v2/openapi.json</code> as an action, choosing API key, then Bearer, using a credential below.
           </span>
         </li>
         <li>
-          <strong>Copy and paste.</strong>{" "}
+          <strong>Portable task prompt.</strong>{" "}
           <span className="pops-muted">
-            Copy a pipeline prompt into either chat app, then paste its report back on the task. No setup.
+            Give a task prompt to a POps-connected agent and it will save the outcome. Manual JSON import is available if its connection cannot write to POps.
           </span>
         </li>
       </ol>
 
       <h2>Agent credentials</h2>
       <p className="pops-muted">OAuth connections appear here after you connect. Create a bearer credential below for scripts, coding agents, or OpenAPI actions.</p>
-      <NewCredential scopes={AGENT_SCOPES} />
+      <NewCredential scopes={CURRENT_AGENT_SCOPES.filter((scope) => scope !== "ideas:obsidian" || obsidianEnabled())} />
       {credentials.length ? (
         <table className="pops-table" style={{ marginTop: 16 }}>
           <thead>

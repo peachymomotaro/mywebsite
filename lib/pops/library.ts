@@ -1,8 +1,43 @@
-import type { PopsActor, PopsPipeline, PopsTask, PopsWorkspace } from "@prisma/client";
+import type { PopsActor, PopsPipeline, PopsPipelineVersion, PopsWorkspace } from "@prisma/client";
 import { getPopsDb } from "@/lib/pops/db";
 import { DEFAULT_PIPELINES, DEFAULT_PLAYBOOK } from "@/lib/pops/defaults";
-import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/tasks";
-import { proposalSchema, type ProposalInput } from "@/lib/pops/validation";
+import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/errors";
+import { resolveModules } from "@/lib/pops/instruction-modules";
+import { ownerAuthor, type LibraryAuthor } from "@/lib/pops/library-author";
+import { workTransaction, type WorkTx } from "@/lib/pops/lifecycle";
+import { moduleRefsSchema, type ModuleRefs } from "@/lib/pops/maintenance-schema";
+import { markProposal } from "@/lib/pops/proposals";
+export { createProposal, getProposal, listProposals, listSupersededPipelineProposals, reviewProposal, supersedePendingProposals } from "@/lib/pops/proposals";
+
+type WriteOptions = { tx?: WorkTx; author?: LibraryAuthor };
+
+function libraryWrite<T>(options: WriteOptions, write: (tx: WorkTx) => Promise<T>) {
+  return options.tx ? write(options.tx) : workTransaction(write);
+}
+
+const snapshotFor = (pipeline: Pick<PopsPipeline, "name" | "workspace" | "summary" | "archived">) => ({
+  name: pipeline.name, workspace: pipeline.workspace, summary: pipeline.summary, archived: pipeline.archived,
+});
+
+async function preservePipelineReferences(tx: WorkTx, pipeline: PopsPipeline, replacementSlug?: string, now = new Date()) {
+  const where = { deletedAt: null, recommendedPipelines: { has: pipeline.slug }, OR: [
+    { turn: { not: null } }, { turn: null, status: { in: ["active" as const, "paused" as const] } },
+  ] };
+  const tasks = await tx.popsTask.findMany({ where, select: { id: true, recommendedPipelines: true, leaseUntil: true } });
+  if (tasks.some(({ leaseUntil }) => leaseUntil && leaseUntil > now)) {
+    throw new PopsConflictError("Finish active pipeline executions before retiring it.");
+  }
+  if (!tasks.length && !replacementSlug) return;
+  const replacement = replacementSlug && await tx.popsPipeline.findUnique({ where: { slug: replacementSlug, archived: false, deletedAt: null } });
+  if (!replacement || replacement.id === pipeline.id) {
+    throw new PopsConflictError("Supply a different active replacement for tasks that reference this pipeline.");
+  }
+  for (const task of tasks) await tx.popsTask.update({ where: { id: task.id }, data: {
+    recommendedPipelines: [...new Set(task.recommendedPipelines.map((slug) => slug === pipeline.slug ? replacement.slug : slug))],
+    revision: { increment: 1 },
+  } });
+}
+
 
 /**
  * Seeds the template library and the first playbook version the first time
@@ -43,6 +78,7 @@ export async function ensurePopsDefaults() {
               expectedEvidence: template.expectedEvidence,
               changeNote: "Initial template",
               author: "system",
+              snapshot: snapshotFor({ ...template, archived: false }),
             },
           },
         },
@@ -57,25 +93,6 @@ export async function ensurePopsDefaults() {
   }
 }
 
-export type PipelineStats = { runs: number; useful: number; notUseful: number };
-
-export async function getPipelineStats() {
-  const db = getPopsDb();
-  const runs = await db.popsAgentRun.findMany({
-    where: { pipelineSlug: { not: null } },
-    select: { pipelineSlug: true, feedback: { select: { useful: true } } },
-  });
-  const stats = new Map<string, PipelineStats>();
-  for (const run of runs) {
-    const entry = stats.get(run.pipelineSlug!) ?? { runs: 0, useful: 0, notUseful: 0 };
-    entry.runs += 1;
-    if (run.feedback?.useful === true) entry.useful += 1;
-    if (run.feedback?.useful === false) entry.notUseful += 1;
-    stats.set(run.pipelineSlug!, entry);
-  }
-  return stats;
-}
-
 export async function listPipelines(options: { includeArchived?: boolean } = {}) {
   await ensurePopsDefaults();
   return getPopsDb().popsPipeline.findMany({
@@ -84,50 +101,20 @@ export async function listPipelines(options: { includeArchived?: boolean } = {})
   });
 }
 
-/**
- * Orders pipelines for a task: explicitly recommended first, then the task's
- * workspace, then general templates. Within a group, feedback breaks ties so
- * pipelines that proved useful rise and unhelpful ones sink.
- */
-export function rankPipelinesForTask(
-  task: Pick<PopsTask, "workspace" | "recommendedPipelines">,
-  pipelines: PopsPipeline[],
-  stats: Map<string, PipelineStats>,
-) {
-  const score = (slug: string) => {
-    const s = stats.get(slug);
-    return s ? s.useful - s.notUseful : 0;
-  };
-  const group = (pipeline: PopsPipeline) => {
-    const recommended = task.recommendedPipelines.indexOf(pipeline.slug);
-    if (recommended >= 0) return recommended;
-    if (pipeline.workspace === task.workspace) return 100;
-    if (pipeline.workspace === null) return 200;
-    return 300;
-  };
-  const ranked = pipelines
-    .filter((pipeline) => !pipeline.archived)
-    .sort((a, b) => group(a) - group(b) || score(b.slug) - score(a.slug) || a.name.localeCompare(b.name));
-  return {
-    recommended: ranked.filter((pipeline) => group(pipeline) < 200),
-    other: ranked.filter((pipeline) => group(pipeline) >= 200),
-  };
-}
-
 export async function getPipeline(slug: string) {
   await ensurePopsDefaults();
   return getPopsDb().popsPipeline.findUnique({
     where: { slug, deletedAt: null },
     include: {
       versions: { orderBy: { version: "desc" } },
-      proposals: { where: { status: "pending" }, orderBy: { createdAt: "asc" } },
+      proposals: { where: { status: "pending", taskId: null, runId: null }, orderBy: { createdAt: "asc" } },
     },
   });
 }
 
 export async function getPipelineVersion(slug: string, version?: number) {
   const pipeline = await getPipeline(slug);
-  if (!pipeline) return null;
+  if (!pipeline || (version === undefined && pipeline.archived)) return null;
   const wanted = version ?? pipeline.currentVersion;
   const found = pipeline.versions.find((v) => v.version === wanted);
   return found ? { pipeline, version: found } : null;
@@ -144,7 +131,7 @@ export function isSystemPipeline(slug: string) {
 /** A confirmed deletion is a tombstone: never remove immutable versions or runs. */
 export async function deletePipeline(id: string, now = new Date()) {
   if (!PIPELINE_ID_PATTERN.test(id)) throw new Error("Invalid pipeline ID.");
-  return getPopsDb().$transaction(async (tx) => {
+  return workTransaction(async (tx) => {
     const pipeline = await tx.popsPipeline.findUnique({
       where: { id },
       include: { versions: { where: { version: 1 }, select: { author: true } } },
@@ -153,6 +140,7 @@ export async function deletePipeline(id: string, now = new Date()) {
     if (isSystemPipeline(pipeline.slug) || pipeline.versions.some((version) => version.author === "system")) {
       throw new PopsConflictError("System pipelines cannot be deleted.");
     }
+    await preservePipelineReferences(tx, pipeline, undefined, now);
     const updated = await tx.popsPipeline.updateMany({
       where: { id, deletedAt: null },
       data: { deletedAt: now },
@@ -171,15 +159,20 @@ export async function createPipeline(
     instructions: string;
     expectedEvidence: string;
     changeNote?: string;
+    modules?: ModuleRefs;
     proposalId?: string;
+    proposalRevision?: number;
   },
   now = new Date(),
+  options: WriteOptions = {},
 ) {
   const slug = input.slug.trim().toLowerCase();
   if (!SLUG_PATTERN.test(slug)) throw new Error("Slug must be 3–60 lowercase letters, digits or hyphens.");
   if (!input.name.trim() || !input.instructions.trim()) throw new Error("Name and instructions are required.");
-  const db = getPopsDb();
-  return db.$transaction(async (tx) => {
+  return libraryWrite(options, async (tx) => {
+    const versionFields = await pipelineVersionFields(tx, input, {
+      name: input.name, workspace: input.workspace, summary: input.summary, archived: false,
+    }, options.author ?? ownerAuthor);
     const existing = await tx.popsPipeline.findUnique({ where: { slug } });
     if (existing && !existing.deletedAt) throw new PopsConflictError("That slug is taken.");
     if (existing) {
@@ -202,14 +195,12 @@ export async function createPipeline(
         data: {
           pipelineId: existing.id,
           version: nextVersion,
-          instructions: input.instructions.trim(),
-          expectedEvidence: input.expectedEvidence.trim(),
+          ...versionFields,
           changeNote: input.changeNote?.trim() || "Recreated after deletion",
-          author: "human",
           createdAt: now,
         },
       });
-      if (input.proposalId) await markProposal(tx, input.proposalId, "accepted", `Recreated as pipeline version ${nextVersion}`, now);
+      if (input.proposalId) await acceptNewPipelineProposal(tx, input.proposalId, input.proposalRevision, `Recreated as pipeline version ${nextVersion}`, now);
       return tx.popsPipeline.findUniqueOrThrow({ where: { id: existing.id } });
     }
     const pipeline = await tx.popsPipeline.create({
@@ -222,102 +213,153 @@ export async function createPipeline(
         versions: {
           create: {
             version: 1,
-            instructions: input.instructions.trim(),
-            expectedEvidence: input.expectedEvidence.trim(),
+            ...versionFields,
             changeNote: input.changeNote?.trim() || "Created",
-            author: "human",
             createdAt: now,
           },
         },
       },
     });
-    if (input.proposalId) await markProposal(tx, input.proposalId, "accepted", "Applied as a new pipeline", now);
+    if (input.proposalId) await acceptNewPipelineProposal(tx, input.proposalId, input.proposalRevision, "Applied as a new pipeline", now);
     return pipeline;
   });
+}
+
+async function acceptNewPipelineProposal(tx: WorkTx, id: string, revision: number | undefined, reason: string, now: Date) {
+  const proposal = await tx.popsProposal.findUnique({ where: { id, kind: "new_pipeline" } });
+  if (!proposal) throw new PopsConflictError("Choose a proposal for a new pipeline.");
+  await markProposal(tx, id, "accepted", reason, now, { revision });
+}
+
+type PipelineSnapshot = ReturnType<typeof snapshotFor>;
+
+async function pipelineVersionFields(
+  tx: WorkTx,
+  input: { instructions: string; expectedEvidence: string; modules?: ModuleRefs },
+  snapshot: PipelineSnapshot,
+  author: LibraryAuthor,
+) {
+  const instructions = input.instructions.trim();
+  if (!instructions || instructions.includes("\0") || input.expectedEvidence.includes("\0") || instructions.length > 32000 || input.expectedEvidence.length > 4000) {
+    throw new PopsConflictError("Supply non-empty instructions of up to 32,000 characters and evidence guidance of up to 4,000.");
+  }
+  const moduleRefs = moduleRefsSchema.parse(input.modules ?? []);
+  await resolveModules(tx, moduleRefs);
+  return { instructions, expectedEvidence: input.expectedEvidence.trim(), moduleRefs, snapshot, ...author };
+}
+
+async function publishPipeline(
+  tx: WorkTx, pipeline: PopsPipeline, snapshot: PipelineSnapshot,
+  content: { instructions: string; expectedEvidence: string; modules?: ModuleRefs },
+  reason: string, author: LibraryAuthor, now: Date,
+) {
+  const currentVersion = pipeline.currentVersion + 1;
+  await tx.popsPipelineVersion.create({ data: {
+    pipelineId: pipeline.id, version: currentVersion,
+    ...await pipelineVersionFields(tx, content, snapshot, author),
+    changeNote: reason.trim().slice(0, 800) || "Edited", createdAt: now,
+  } });
+  const advanced = await tx.popsPipeline.updateMany({
+    where: { id: pipeline.id, currentVersion: pipeline.currentVersion, deletedAt: null },
+    data: { ...snapshot, currentVersion },
+  });
+  if (advanced.count !== 1) throw new PopsConflictError("The pipeline changed. Read its current version before retrying.");
+  return currentVersion;
+}
+
+async function headAndVersion(tx: WorkTx, slug: string, baseVersion?: number) {
+  const pipeline = await tx.popsPipeline.findUnique({ where: { slug, deletedAt: null } });
+  if (!pipeline) throw new PopsNotFoundError("Pipeline");
+  if (baseVersion !== undefined && pipeline.currentVersion !== baseVersion) throw new PopsConflictError("The pipeline changed. Read its current version before retrying.");
+  const current = await tx.popsPipelineVersion.findUniqueOrThrow({
+    where: { pipelineId_version: { pipelineId: pipeline.id, version: pipeline.currentVersion } },
+  });
+  return { pipeline, current };
+}
+
+function pipelineContent(version: PopsPipelineVersion) {
+  return { instructions: version.instructions, expectedEvidence: version.expectedEvidence, modules: moduleRefsSchema.parse(version.moduleRefs) };
 }
 
 /** Saves a new immutable version. Earlier versions are never edited. */
 export async function savePipelineVersion(
   slug: string,
   input: {
-    name?: string;
-    summary?: string;
-    workspace?: PopsWorkspace | null;
-    instructions: string;
-    expectedEvidence: string;
-    changeNote: string;
-    proposalId?: string;
-    baseVersion?: number;
-    includedProposalIds?: string[];
-    supersededProposalIds?: string[];
+    name?: string; summary?: string; workspace?: PopsWorkspace | null;
+    instructions?: string; expectedEvidence?: string; modules?: ModuleRefs;
+    changeNote: string; proposalId?: string; baseVersion?: number;
+    includedProposalIds?: string[]; supersededProposalIds?: string[]; proposalRevisions?: Record<string, number>;
   },
   author: PopsActor = "human",
   now = new Date(),
+  options: WriteOptions = {},
 ) {
-  if (!input.instructions.trim()) throw new Error("Instructions are required.");
-  const db = getPopsDb();
-  return db.$transaction(async (tx) => {
-    const pipeline = await tx.popsPipeline.findUnique({ where: { slug } });
-    if (!pipeline || pipeline.deletedAt) throw new PopsNotFoundError("Pipeline");
-    if (input.baseVersion !== undefined && pipeline.currentVersion !== input.baseVersion) {
-      throw new PopsConflictError("The pipeline changed since you opened it. Reload before applying proposals.");
-    }
+  return libraryWrite(options, async (tx) => {
+    const { pipeline, current } = await headAndVersion(tx, slug, input.baseVersion);
     const included = [...new Set([...(input.includedProposalIds ?? []), ...(input.proposalId ? [input.proposalId] : [])])];
     const superseded = [...new Set(input.supersededProposalIds ?? [])];
     if (included.some((id) => superseded.includes(id))) throw new Error("A proposal cannot be included and superseded.");
     if (superseded.length && !included.length) throw new Error("Choose at least one included proposal before superseding others.");
-    if (included.length && input.instructions.trim() === (await tx.popsPipelineVersion.findUniqueOrThrow({ where: { pipelineId_version: { pipelineId: pipeline.id, version: pipeline.currentVersion } } })).instructions) {
+    if (included.length && (input.instructions?.trim() ?? current.instructions) === current.instructions) {
       throw new Error("Edit the instructions to incorporate the selected proposals before saving.");
     }
     const resolvedIds = [...included, ...superseded];
     if (resolvedIds.length) {
-      const pending = await tx.popsProposal.findMany({ where: { id: { in: resolvedIds }, pipelineId: pipeline.id, kind: "pipeline_change", status: "pending" }, select: { id: true } });
-      if (pending.length !== resolvedIds.length) throw new PopsConflictError("A proposal was already reviewed or targets a different pipeline. Reload.");
+      const pending = await tx.popsProposal.findMany({ where: { id: { in: resolvedIds }, pipelineId: pipeline.id, kind: "pipeline_change", status: "pending" } });
+      if (pending.length !== resolvedIds.length || pending.some((proposal) =>
+        input.proposalRevisions && input.proposalRevisions[proposal.id] !== proposal.revision)) {
+        throw new PopsConflictError("A selected proposal changed or targets a different pipeline. Reload before saving.");
+      }
     }
-    const nextVersion = pipeline.currentVersion + 1;
-    await tx.popsPipelineVersion.create({
-      data: {
-        pipelineId: pipeline.id,
-        version: nextVersion,
-        instructions: input.instructions.trim(),
-        expectedEvidence: input.expectedEvidence.trim(),
-        changeNote: input.changeNote.trim().slice(0, 300) || "Edited",
-        author,
-        createdAt: now,
-      },
-    });
-    // Optimistic concurrency: only advance if nobody else did meanwhile.
-    const advanced = await tx.popsPipeline.updateMany({
-      where: { id: pipeline.id, currentVersion: pipeline.currentVersion, deletedAt: null },
-      data: {
-        currentVersion: nextVersion,
-        name: input.name?.trim() ? input.name.trim().slice(0, 120) : undefined,
-        summary: input.summary !== undefined ? input.summary.trim().slice(0, 400) : undefined,
-        workspace: input.workspace !== undefined ? input.workspace : undefined,
-      },
-    });
-    if (advanced.count !== 1) throw new PopsConflictError("The pipeline changed while you were editing. Reload and try again.");
-    if (included.length) await tx.popsProposal.updateMany({
-      where: { id: { in: included }, status: "pending" },
-      data: { status: "accepted", reviewNote: `Included in pipeline v${nextVersion}`, reviewedAt: now },
-    });
-    if (superseded.length) await tx.popsProposal.updateMany({
-      where: { id: { in: superseded }, status: "pending" },
-      data: { status: "superseded", supersededById: included[0], reviewNote: `Superseded by pipeline v${nextVersion}`, reviewedAt: now },
-    });
-    return nextVersion;
+    const snapshot = {
+      ...snapshotFor(pipeline),
+      name: input.name?.trim().slice(0, 120) || pipeline.name,
+      summary: input.summary?.trim().slice(0, 400) ?? pipeline.summary,
+      workspace: input.workspace === undefined ? pipeline.workspace : input.workspace,
+    };
+    const old = pipelineContent(current);
+    const content = {
+      instructions: input.instructions ?? old.instructions,
+      expectedEvidence: input.expectedEvidence ?? old.expectedEvidence,
+      modules: input.modules ?? old.modules,
+    };
+    const editor = options.author ?? (author === "human" ? ownerAuthor : { author });
+    const version = await publishPipeline(tx, pipeline, snapshot, content, input.changeNote, editor, now);
+    for (const id of included) await markProposal(tx, id, "accepted", `Included in pipeline v${version}`, now, { author: editor });
+    for (const id of superseded) await markProposal(tx, id, "superseded", `Superseded by pipeline v${version}`, now, { replacementId: included[0], author: editor });
+    return version;
   });
 }
 
-export async function setPipelineArchived(slug: string, archived: boolean) {
-  const changed = await getPopsDb().popsPipeline.updateMany({ where: { slug, deletedAt: null }, data: { archived } });
-  if (!changed.count) throw new PopsNotFoundError("Pipeline");
+export async function setPipelineArchived(
+  slug: string, archived: boolean,
+  input: { baseVersion?: number; reason?: string; replacement?: string } = {}, options: WriteOptions = {},
+) {
+  return libraryWrite(options, async (tx) => {
+    const { pipeline, current } = await headAndVersion(tx, slug, input.baseVersion);
+    if (pipeline.archived === archived) throw new PopsConflictError("This pipeline is already in that state.");
+    if (archived) await preservePipelineReferences(tx, pipeline, input.replacement);
+    return publishPipeline(tx, pipeline, { ...snapshotFor(pipeline), archived }, pipelineContent(current),
+      input.reason ?? (archived ? "Retired" : "Restored"), options.author ?? ownerAuthor, new Date());
+  });
 }
 
-export async function getCurrentPlaybook() {
+export async function restorePipelineVersion(
+  slug: string, baseVersion: number, restoreVersion: number, reason: string, options: WriteOptions = {},
+) {
+  return libraryWrite(options, async (tx) => {
+    const { pipeline } = await headAndVersion(tx, slug, baseVersion);
+    const earlier = await tx.popsPipelineVersion.findUnique({ where: { pipelineId_version: { pipelineId: pipeline.id, version: restoreVersion } } });
+    if (!earlier) throw new PopsNotFoundError("Pipeline version");
+    const snapshot = { ...(earlier.snapshot as PipelineSnapshot | null ?? snapshotFor(pipeline)), archived: false };
+    return publishPipeline(tx, pipeline, snapshot, pipelineContent(earlier), `Restored v${restoreVersion}. ${reason}`, options.author ?? ownerAuthor, new Date());
+  });
+}
+
+export async function getCurrentPlaybook(version?: number) {
   await ensurePopsDefaults();
-  const current = await getPopsDb().popsPlaybookVersion.findFirst({ orderBy: { version: "desc" } });
-  if (!current) throw new Error("Playbook missing");
+  const current = await getPopsDb().popsPlaybookVersion.findFirst({ where: { version }, orderBy: { version: "desc" } });
+  if (!current) throw new PopsNotFoundError("Playbook version");
   return current;
 }
 
@@ -326,148 +368,36 @@ export async function listPlaybookVersions() {
 }
 
 export async function savePlaybookVersion(
-  input: { content: string; changeNote: string; baseVersion: number; proposalId?: string },
+  input: { content?: string; restoreVersion?: number; changeNote: string; baseVersion: number; proposalId?: string; proposalRevision?: number },
   now = new Date(),
+  options: WriteOptions = {},
 ) {
-  if (!input.content.trim()) throw new Error("The playbook cannot be empty.");
-  const db = getPopsDb();
-  return db.$transaction(async (tx) => {
+  return libraryWrite(options, async (tx) => {
     const latest = await tx.popsPlaybookVersion.findFirst({ orderBy: { version: "desc" } });
-    if (latest && latest.version !== input.baseVersion) {
+    if ((latest?.version ?? 0) !== input.baseVersion) {
       throw new PopsConflictError("The playbook changed while you were editing. Reload and try again.");
     }
+    const restore = input.restoreVersion === undefined ? null : await tx.popsPlaybookVersion.findUnique({ where: { version: input.restoreVersion } });
+    if (input.restoreVersion !== undefined && !restore) throw new PopsNotFoundError("Playbook version");
+    const content = (restore?.content ?? input.content ?? "").trim();
+    if (!content || content.includes("\0") || content.length > 32000) throw new PopsConflictError("Supply a playbook of up to 32,000 characters.");
     const version = (latest?.version ?? 0) + 1;
     // The unique index on version rejects a concurrent save of the same number.
     await tx.popsPlaybookVersion.create({
       data: {
         version,
-        content: input.content.trim() + "\n",
-        changeNote: input.changeNote.trim().slice(0, 300) || "Edited",
-        author: "human",
+        content: content + "\n",
+        changeNote: (restore ? `Restored v${restore.version}. ${input.changeNote}` : input.changeNote).trim().slice(0, 800) || "Edited",
+        ...(options.author ?? ownerAuthor),
         proposalId: input.proposalId,
         createdAt: now,
       },
     });
-    if (input.proposalId) await markProposal(tx, input.proposalId, "accepted", `Applied in playbook v${version}`, now);
+    if (input.proposalId) {
+      const proposal = await tx.popsProposal.findUnique({ where: { id: input.proposalId, kind: "playbook_change" } });
+      if (!proposal) throw new PopsConflictError("Choose a playbook proposal.");
+      await markProposal(tx, input.proposalId, "accepted", `Applied in playbook v${version}`, now, { revision: input.proposalRevision });
+    }
     return version;
   });
-}
-
-type Tx = Parameters<Parameters<ReturnType<typeof getPopsDb>["$transaction"]>[0]>[0];
-
-async function markProposal(tx: Tx, id: string, status: "accepted" | "rejected", reviewNote: string, now: Date) {
-  await tx.popsProposal.updateMany({
-    where: { id, status: "pending" },
-    data: { status, reviewNote: reviewNote.slice(0, 500), reviewedAt: now },
-  });
-}
-
-/**
- * Agents may only propose. A proposal never changes the playbook or a
- * pipeline until the owner applies it in the editor.
- */
-/**
- * Explicit supersession is atomic: a replacement is created before the old
- * suggestions are hidden. Unrelated targets can never be superseded.
- */
-export async function supersedePendingProposals(
-  tx: Tx,
-  ids: string[],
-  target: { id: string; kind: "pipeline_change" | "playbook_change" },
-  replacementId: string,
-  now: Date,
-) {
-  const unique = [...new Set(ids)];
-  if (!unique.length) return;
-  const prior = await tx.popsProposal.findMany({ where: { id: { in: unique }, status: "pending", kind: target.kind } });
-  if (prior.length !== unique.length || prior.some((p) => (p.pipelineId ?? "") !== (target.kind === "pipeline_change" ? target.id : ""))) {
-    throw new PopsConflictError("Supersession must reference pending proposals for the same pipeline or playbook.");
-  }
-  const changed = await tx.popsProposal.updateMany({
-    where: { id: { in: unique }, status: "pending" },
-    data: { status: "superseded", supersededById: replacementId, reviewNote: `Superseded by ${replacementId}`, reviewedAt: now },
-  });
-  if (changed.count !== unique.length) throw new PopsConflictError("A proposal changed. Reload and retry.");
-}
-
-/**
- * Agents may only propose. An explicit supersedes list can remove obsolete
- * proposals from the active queue, but cannot apply any pipeline instructions.
- */
-export async function createProposal(input: ProposalInput, now = new Date()) {
-  const data = proposalSchema.parse(input);
-  const db = getPopsDb();
-  const dedupeKey = data.idempotencyKey ? `proposal:${data.idempotencyKey}` : undefined;
-  if (dedupeKey) {
-    const existing = await db.popsProposal.findUnique({ where: { dedupeKey } });
-    if (existing) return { proposal: existing, duplicate: true };
-  }
-  let pipelineId: string | undefined;
-  let baseVersion: number | undefined;
-  if (data.kind === "pipeline_change") {
-    if (!data.pipelineSlug) throw new Error("pipelineSlug is required for a pipeline_change proposal.");
-    const pipeline = await db.popsPipeline.findUnique({ where: { slug: data.pipelineSlug } });
-    if (!pipeline || pipeline.deletedAt) throw new PopsNotFoundError("Pipeline");
-    pipelineId = pipeline.id;
-    baseVersion = pipeline.currentVersion;
-  }
-  if (data.supersedes.length && !["pipeline_change", "playbook_change"].includes(data.kind)) {
-    throw new Error("Only pipeline or playbook changes can supersede prior proposals.");
-  }
-  if (data.taskId && !(await db.popsTask.findUnique({ where: { id: data.taskId, deletedAt: null }, select: { id: true } }))) {
-    throw new PopsNotFoundError("Task");
-  }
-  return db.$transaction(async (tx) => {
-    const proposal = await tx.popsProposal.create({
-      data: {
-        kind: data.kind,
-        pipelineId,
-        baseVersion,
-        taskId: data.taskId,
-        title: data.title,
-        body: data.body,
-        rationale: data.rationale,
-        dedupeKey,
-        createdAt: now,
-      },
-    });
-    if (data.supersedes.length) {
-      await supersedePendingProposals(tx, data.supersedes, {
-        id: pipelineId ?? "",
-        kind: data.kind as "pipeline_change" | "playbook_change",
-      }, proposal.id, now);
-    }
-    return { proposal, duplicate: false };
-  });
-}
-
-export async function listProposals(status: "pending" | "accepted" | "rejected" = "pending") {
-  return getPopsDb().popsProposal.findMany({
-    where: { status, OR: [{ pipelineId: null }, { pipeline: { deletedAt: null } }] },
-    orderBy: { createdAt: status === "pending" ? "asc" : "desc" },
-    take: 100,
-    include: { pipeline: { select: { slug: true, name: true } }, task: { select: { id: true, title: true } } },
-  });
-}
-
-/** History is read-only and hidden by default; retired suggestions never return to the active queue. */
-export async function listSupersededPipelineProposals(pipelineId: string) {
-  return getPopsDb().popsProposal.findMany({
-    where: { pipelineId, status: "superseded" },
-    orderBy: { reviewedAt: "desc" },
-    take: 100,
-    select: { id: true, title: true, supersededById: true, reviewNote: true },
-  });
-}
-
-export async function getProposal(id: string) {
-  return getPopsDb().popsProposal.findUnique({
-    where: { id },
-    include: { pipeline: { select: { slug: true, name: true, deletedAt: true } } },
-  });
-}
-
-export async function reviewProposal(id: string, status: "accepted" | "rejected", reviewNote: string, now = new Date()) {
-  const db = getPopsDb();
-  await db.$transaction((tx) => markProposal(tx, id, status, reviewNote, now));
 }

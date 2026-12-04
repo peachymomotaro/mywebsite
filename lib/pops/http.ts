@@ -43,3 +43,5 @@ export function withAgent<C>(handler: (principal: AgentPrincipal, request: Reque
     }
   };
 }
+
+export const retiredTaskApi = withAgent(async () => json({ error: "upgrade_required", message: "Use the POps v2 API and grant tasks:manage for task mutations." }, 410));

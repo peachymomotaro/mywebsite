@@ -1,13 +1,16 @@
-import { TaskIndex } from "@/components/pops/TaskIndex";
+import Link from "next/link";
+import { TaskList } from "@/components/pops/WorkViews";
+import { listWork } from "@/lib/pops/lifecycle";
+import { listProjects } from "@/lib/pops/projects-ideas";
 
-export const metadata = { title: "Everything" };
+export const metadata = { title: "Your turn" };
 
-export default async function EverythingPage({ searchParams }: { searchParams: Promise<{ view?: string; tag?: string; error?: string }> }) {
-  const { view, tag, error } = await searchParams;
-  return (
-    <>
-      <h1 style={{ marginBottom: 20 }}>Everything</h1>
-      <TaskIndex basePath="/pops" view={view} tag={tag} error={error} />
-    </>
-  );
+export default async function YourTurnPage({ searchParams }: { searchParams: Promise<{ cursor?: string }> }) {
+  const { cursor } = await searchParams;
+  const [{ tasks, nextCursor }, projects] = await Promise.all([listWork({ turn: "human", cursor }), listProjects()]);
+  return <>
+    <h1>Your turn</h1>
+    {tasks.length ? <TaskList tasks={tasks} projects={projects} /> : <p className="pops-lede">No questions waiting for you.</p>}
+    {nextCursor && <Link href={`/pops?cursor=${nextCursor}`}>More questions</Link>}
+  </>;
 }
