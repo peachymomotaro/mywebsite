@@ -1,8 +1,14 @@
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@prisma/client";
 import { getPrismaClient } from "@/lib/reading-river/db";
 
-/** POps shares the site's existing Postgres database and Prisma client. */
+const globalForPops = globalThis as { popsPrisma?: PrismaClient };
+
+/** The shared database is the transition path until a deployment sets a dedicated URL. */
 export function getPopsDb() {
-  return getPrismaClient();
+  const connectionString = process.env.POPS_DATABASE_URL;
+  if (!connectionString) return getPrismaClient();
+  return globalForPops.popsPrisma ??= new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
 }
 
 export type PopsDb = ReturnType<typeof getPopsDb>;

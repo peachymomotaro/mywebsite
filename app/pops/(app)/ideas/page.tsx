@@ -1,3 +1,5 @@
+import { obsidianEnabled } from "@/lib/pops/obsidian-config";
+import Link from "next/link";
 import { randomUUID } from "node:crypto";
 import { workAction } from "@/app/pops/work-actions";
 import { WorkForm } from "@/components/pops/WorkForm";
@@ -27,7 +29,7 @@ export default async function IdeasPage() {
         {!collection.length && <p className="pops-muted">No ideas here yet.</p>}
         <ul className="pops-work-list">
           {collection.map((idea) => <li key={idea.id} id={idea.id}>
-            <h3>{idea.title}</h3>
+            <h3>{source === "owner" && obsidianEnabled() ? <Link href={`/pops/ideas/${idea.id}`}>{idea.title}</Link> : idea.title}</h3>
             {idea.notes && <p className="pops-description">{idea.notes}</p>}
             {idea.projectId && <p className="pops-meta">{projects.find(({ id }) => id === idea.projectId)?.name}</p>}
             <div className="pops-work-buttons">

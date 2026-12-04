@@ -1,5 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "git": { "deploymentEnabled": { "codex/pops-v2": false, "codex/pops-mcp-maintenance": false } },
+  "git": { "deploymentEnabled": { "codex/pops-v2": false, "codex/pops-mcp-maintenance": false, "codex/pops-database": false } },
   "crons": [{ "path": "/api/pops/automatic", "schedule": "0 15 * * *" }]
 }

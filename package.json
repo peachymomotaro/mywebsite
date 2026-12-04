@@ -16,6 +16,8 @@
   "dependencies": {
     "@gsap/react": "^2.1.2",
     "@mozilla/readability": "^0.6.0",
+    "@neon/config": "^1.14.16",
+    "@neon/env": "^2.1.19",
     "@prisma/adapter-pg": "^6.18.0",
     "@prisma/client": "^6.18.0",
     "@vercel/analytics": "^2.0.1",

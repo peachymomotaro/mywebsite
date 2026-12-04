@@ -1,7 +1,11 @@
 // @vitest-environment node
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
-import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -43,6 +47,8 @@ import { createPopsSession, revokePopsSession, validatePopsSession } from "@/lib
 import { createPipeline, createProposal, deletePipeline, ensurePopsDefaults, getCurrentPlaybook, getPipeline,
   getPipelineVersion, listPipelines, savePipelineVersion, savePlaybookVersion } from "@/lib/pops/library";
 import { deletePipelineAction } from "@/app/pops/actions";
+import { obsidianOwnerAction } from "@/app/pops/obsidian-actions";
+import { GET as exportResearch } from "@/app/pops/(app)/ideas/[id]/export/route";
 import { workAction } from "@/app/pops/work-actions";
 import { answerWork, createWork, editWork, getWork, listWork, owner, submitWork } from "@/lib/pops/lifecycle";
 import { addIdea, listIdeas, reclassifyWork, saveProject, updatePreferences } from "@/lib/pops/projects-ideas";
@@ -132,6 +138,169 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       await revokePopsSession(session, now);
       expect(await validatePopsSession(session, now)).toBeNull();
     });
+
+  it("researches a linked Obsidian note through the reader, MCP and owner POps controls", async () => {
+    const vault = mkdtempSync(join(tmpdir(), "pops-research-"));
+    vi.stubEnv("POPS_DATABASE_URL", testUrl);
+    vi.stubEnv("POPS_BASE_URL", "http://127.0.0.1:3000");
+    vi.stubEnv("POPS_OBSIDIAN_ENABLED", "1");
+
+    function read(command: string, ...args: string[]) {
+      const runner = process.env.POPS_TEST_MAC_SANDBOX === "1"
+        ? ["/bin/sh", "scripts/pops_obsidian_mac.sh"]
+        : ["python3", "-IB", "scripts/pops_obsidian_read.py"];
+      const [program, ...prefix] = runner;
+      return JSON.parse(execFileSync(program, [...prefix, "--vault", vault, command, ...args], { encoding: "utf8" }));
+    }
+
+    async function rpc(method: string, args: unknown, credential: string | null) {
+      const response = await mcpRoute.POST(api("/api/pops/mcp", {
+        auth: credential, body: { jsonrpc: "2.0", id: 1, method, params: args },
+      }));
+      return response.json();
+    }
+
+    async function call(name: string, args: unknown, credential: string | null) {
+      const message = await rpc("tools/call", { name, arguments: args }, credential);
+      if (message.error) return { error: message.error.message };
+      return message.result.isError ? JSON.parse(message.result.content[0].text) : message.result.structuredContent;
+    }
+
+    try {
+      const idea = await addIdea({ title: "Existing blog idea", notes: "Private owner notes." }, owner);
+      const other = await addIdea({ title: "Another owner idea" }, owner);
+      await updatePreferences({ agentIdeas: true });
+      const agentIdea = await addIdea({ title: "Experimental idea" }, { kind: "agent", id: "agent" });
+      const broad = (await createAgentCredential("existing ideas grant", ["tasks:read", "ideas:capture", "ideas:manage"])).token;
+      const scoped = (await createAgentCredential("local researcher", ["ideas:obsidian"])).token;
+      const file = join(vault, "Draft.md");
+      const original = Buffer.from("Intro [First source?][Second argument?]\n");
+      writeFileSync(file, original);
+      expect(read("search", "intro").results).toHaveLength(1);
+      expect(read("read", "Draft.md").text).toBe(original.toString());
+
+      const snapshot = read("questions", "--path", "Draft.md");
+      expect(snapshot.results.map((question: { question: string }) => question.question))
+        .toEqual(["First source?", "Second argument?"]);
+
+      const linkInput = { ideaId: idea.id, key: randomUUID(), vaultId: snapshot.vault_id,
+        path: snapshot.note.path, title: snapshot.note.title, relationship: "draft" };
+      expect((await rpc("tools/list", {}, broad)).result.tools.map(({ name }: { name: string }) => name))
+        .not.toContain("pops_link_idea_note");
+      expect(await call("pops_link_idea_note", linkInput, null)).toMatchObject({ error: "Unauthorized" });
+      expect(await call("pops_link_idea_note", linkInput, broad)).toMatchObject({ error: "forbidden" });
+      expect(await call("pops_link_idea_note", { ...linkInput, ideaId: agentIdea.id }, scoped)).toMatchObject({ error: "not_found" });
+      const linked = await call("pops_link_idea_note", linkInput, scoped);
+      expect(await call("pops_link_idea_note", { ...linkInput, key: randomUUID() }, scoped)).toMatchObject({ referenceId: linked.referenceId });
+      expect(await prisma.popsDraftReference.count()).toBe(1);
+
+      const inspect = (scan: typeof snapshot, revision = linked.revision) => ({
+        ideaId: idea.id, referenceId: linked.referenceId, key: randomUUID(), revision,
+        vaultId: scan.vault_id, path: scan.note.path, sha256: scan.note.sha256,
+        questions: scan.results.map((q: { anchor: string; question: string; line_start: number; line_end: number }) => ({
+          anchor: q.anchor, lineStart: q.line_start, lineEnd: q.line_end, text: q.question,
+        })),
+      });
+      const inspection = inspect(snapshot);
+      expect(await call("pops_record_draft_inspection", inspection, broad)).toMatchObject({ error: "forbidden" });
+      expect(await call("pops_record_draft_inspection", { ...inspection, vaultId: "other-vault" }, scoped)).toMatchObject({ error: "conflict" });
+      const observed = await call("pops_record_draft_inspection", inspection, scoped);
+      expect(await call("pops_record_draft_inspection", inspection, scoped)).toMatchObject({ duplicate: true });
+      expect(await call("pops_record_draft_inspection", inspect(snapshot, observed.revision), scoped))
+        .toMatchObject({ questions: observed.questions });
+      expect(await prisma.popsDraftQuestion.count()).toBe(2);
+      expect(await prisma.popsDraftQuestion.count({ where: { text: null } })).toBe(2);
+
+      const answer = { kind: "answered", summary: "A source supports a narrow claim.", argument: "The sample limits generalisation.",
+        suggestion: "Qualify the claim.", sources: [{ title: "Primary study", url: "https://example.org/study", note: "Table 2" }] };
+      const submission = { ideaId: idea.id, referenceId: linked.referenceId, key: randomUUID(),
+        questionId: observed.questions[0].id, revision: 0, sha256: inspection.sha256, response: answer };
+      expect(await call("pops_record_draft_response", submission, broad)).toMatchObject({ error: "forbidden" });
+      expect(await call("pops_record_draft_response", { ...submission, ideaId: other.id }, scoped)).toMatchObject({ error: "not_found" });
+      const [saved, replay] = await Promise.all([
+        call("pops_record_draft_response", submission, scoped), call("pops_record_draft_response", submission, scoped),
+      ]);
+      expect(saved.responseId).toBe(replay.responseId);
+      expect(await call("pops_record_draft_response", { ...submission, key: randomUUID() }, scoped)).toMatchObject({ responseId: saved.responseId });
+      expect(await call("pops_record_draft_response", { ...submission, key: randomUUID(), response: { ...answer, summary: "Conflict" } }, scoped))
+        .toMatchObject({ error: "conflict" });
+      const second = { ...submission, questionId: observed.questions[1].id, key: randomUUID(),
+        response: { ...answer, kind: "suggested", summary: "Try a counterexample." } };
+      expect(await call("pops_record_draft_response", second, scoped)).toHaveProperty("responseId");
+      expect(await prisma.popsDraftResponse.count()).toBe(2);
+      expect(readFileSync(file)).toEqual(original);
+
+      const get = { ideaId: idea.id, referenceId: linked.referenceId };
+      let research = await call("pops_get_idea_research", get, scoped);
+      expect(research.idea).not.toHaveProperty("notes");
+      expect(research.questions.map(({ status }: { status: string }) => status).sort()).toEqual(["answered", "suggested"]);
+      expect(research.questions.find(({ id }: { id: string }) => id === submission.questionId).latest).toMatchObject({
+        ...answer, authorName: "local researcher", sha256: submission.sha256,
+      });
+
+      const changed = Buffer.from("Edited prose.\n[First source?]\n");
+      writeFileSync(file, changed); // Simulate the author editing their own draft.
+      const nextSnapshot = read("questions", "--path", "Draft.md");
+      const next = await call("pops_record_draft_inspection", inspect(nextSnapshot, observed.revision), scoped);
+      expect(next.questions).toHaveLength(1);
+      expect(next.questions[0].id).toBe(submission.questionId);
+      const stale = await call("pops_get_idea_research", get, scoped);
+      expect(stale.questions.every(({ status }: { status: string }) => status === "stale")).toBe(true);
+      expect(stale.questions.find(({ id }: { id: string }) => id === submission.questionId).latest.summary).toBe(answer.summary);
+      expect(await call("pops_record_draft_response", { ...submission, key: randomUUID(), revision: 1 }, scoped)).toMatchObject({ error: "conflict" });
+      expect(await call("pops_record_draft_inspection", inspect(snapshot, observed.revision), scoped)).toMatchObject({ error: "conflict" });
+
+      const ownerEdit = { ...get, action: "response" as const, questionId: submission.questionId, revision: 1,
+        key: randomUUID(), sha256: nextSnapshot.note.sha256 };
+      const editForm = form({ kind: "answered", summary: "Rechecked against the edited draft.",
+        sourceTitle: "Primary study", sourceUrl: "https://example.org/study", sourceNote: "Page 2" });
+      await expect(obsidianOwnerAction(ownerEdit, {}, editForm)).rejects.toThrow(/NEXT_REDIRECT/);
+      await expect(exportResearch(api("/pops/ideas"), params({ id: idea.id }))).rejects.toThrow(/NEXT_REDIRECT/);
+      cookieJar.value = await createPopsSession();
+      expect(await obsidianOwnerAction(ownerEdit, {}, editForm)).toEqual({});
+      const dismiss = { ...get, action: "dismiss" as const, questionId: submission.questionId, revision: 2 };
+      expect(await obsidianOwnerAction(dismiss, {}, form({}))).toEqual({});
+      expect((await call("pops_get_idea_research", get, scoped)).questions.find(({ id }: { id: string }) => id === submission.questionId).status).toBe("dismissed");
+      expect(await obsidianOwnerAction({ ...dismiss, action: "reopen", revision: 3 }, {}, form({}))).toEqual({});
+
+      const renamed = join(vault, "Renamed.md");
+      renameSync(file, renamed);
+      const editReference = { ...get, action: "edit" as const, revision: next.revision };
+      const referenceFields = { vaultId: "writing", path: "Renamed.md", title: "Renamed draft", relationship: "draft" };
+      expect(await obsidianOwnerAction(editReference, {}, form({ ...referenceFields, keepQuestionText: "on" }))).toEqual({});
+      const moved = await call("pops_record_draft_inspection", inspect(read("questions", "--path", "Renamed.md"), next.revision + 1), scoped);
+      expect(moved.questions[0].id).toBe(submission.questionId);
+      research = await call("pops_get_idea_research", get, scoped);
+      expect(research.reference.path).toBe("Renamed.md");
+      expect(research.questions.find(({ id }: { id: string }) => id === submission.questionId)).toMatchObject({ status: "answered", text: "First source?" });
+      expect(await obsidianOwnerAction({ ...editReference, revision: moved.revision }, {}, form(referenceFields))).toEqual({});
+      expect(await prisma.popsDraftQuestion.count({ where: { text: null } })).toBe(2);
+
+      const exported = await exportResearch(api("/pops/ideas"), params({ id: idea.id }));
+      expect(exported.headers.get("cache-control")).toBe("private, no-store");
+      const exportedResearch = await exported.json();
+      const exportedQuestion = exportedResearch.references[0].questions.find(({ id }: { id: string }) => id === submission.questionId);
+      expect(exportedQuestion.responses.map(({ summary }: { summary: string }) => summary)).toEqual([
+        "Rechecked against the edited draft.", answer.summary,
+      ]);
+      expect(JSON.stringify(exportedResearch)).not.toContain(vault);
+      expect(readFileSync(renamed)).toEqual(changed);
+      expect(await prisma.popsIdea.count()).toBe(3);
+      expect(await prisma.popsTask.count()).toBe(0);
+
+      const unlink = { ...get, action: "unlink" as const, revision: moved.revision + 1 };
+      expect(await obsidianOwnerAction(unlink, {}, form({}))).toHaveProperty("error");
+      expect(await obsidianOwnerAction(unlink, {}, form({ confirm: "on" }))).toEqual({});
+      expect(await prisma.popsDraftReference.count()).toBe(0);
+      expect(readFileSync(renamed)).toEqual(changed);
+      vi.stubEnv("POPS_OBSIDIAN_ENABLED", "0");
+      expect((await rpc("tools/list", {}, scoped)).result.tools).toEqual([]);
+      expect(await call("pops_link_idea_note", linkInput, scoped)).toMatchObject({ error: /Unknown tool/ });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(vault, { recursive: true, force: true });
+    }
+  });
 
   describe("pipelines, playbook and proposals", () => {
     it("retires and restores a reusable pipeline slug while keeping its versions", async () => {
