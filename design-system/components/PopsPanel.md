@@ -1,9 +1,10 @@
 # PopsPanel
 
-The flat `bg-elevated` panel (10px corners, no border, no shadow) that marks the few things needing the owner: the "Needs you" block and an open decision.
+The flat `bg-elevated` panel (10px corners, no border, no shadow) that sets apart the one thing on a page that needs the owner. Today that is "Suggested by agents" on the pipelines page.
 
-- **Provide:** a section heading that says something ("Needs you"), then rows or a question with options and one primary button.
-- Rows inside drop their hairlines. A decision shows its question at 1.15rem, the recommendation in muted italic.
-- Never nest a panel in another, and don't use it for ordinary content.
+- **Provide:** a section heading that says something ("Suggested by agents"), an optional muted one-line explanation, then a `pops-list` of rows.
+- Inside the panel the list rows drop their hairlines and pad 8px.
+- One panel per page at most; never nest a panel in another, and don't use it for ordinary content.
+- The old "Needs you" block and decision panel were removed in POps v2. Their `.pops-decision` styles remain in `pops.css` but nothing renders them, so don't build on them; questions now use PopsQuestion.
 
-Source: `components/pops/Attention.tsx`, `app/pops/pops.css` (`.pops-attention`, `.pops-decision`).
+Source: `app/pops/(app)/pipelines/page.tsx`, `app/pops/pops.css` (`.pops-attention`).

@@ -11,10 +11,10 @@ Peter Curry's site is a quiet reading room: a stone-coloured ground, a dark ink,
 - **Write in the first person, warmly and plainly.** The site is Peter talking: "I’m Peter Curry.", "If you'd like to talk to me, get in touch. I love a chat!", "A selection of shows I’ve produced and edited." Short sentences, no marketing voice, no superlatives.
 - **Sentence case everywhere**: page titles, section headings, buttons, labels ("Latest writing", "Blog Updates" is the one title-cased exception in the source, so don't copy it).
 - **Titles are plain nouns**: "Projects", "Podcasts", "Contact". Browser titles read `Page — Peter Curry`.
-- **Buttons and links say what they do**: "Email me", "Read the latest post", "Decide", "Copy prompt", "Not now". No decorative arrows after links.
-- **Metadata is a sentence, not a chain.** Write "Active, last touched 5 days ago", never `Active · 5d`.
+- **Buttons and links say what they do**: "Email me", "Read the latest post", "Send answer", "Copy task prompt", "Delete permanently". No decorative arrows after links.
+- **Metadata is a sentence, not a chain.** Write "Active, last touched 5 days ago", never `Active · 5d`. A few POps v2 strings still use " · " (the project picker, suggestion counts); don't copy them.
 - **No emoji.** Curly apostrophes (’) in prose.
-- **POps empty states are short and literal**: "Nothing here."
+- **POps empty states are short and literal**: "No questions waiting for you.", "No tasks awaiting agent work."
 
 ## Visual foundations
 
@@ -22,7 +22,7 @@ Peter Curry's site is a quiet reading room: a stone-coloured ground, a dark ink,
 
 - Paint every page on `bg`. Raise a surface (a card, a field, a panel) with `bg-elevated`; never put one elevated panel inside another.
 - Set all titles and body copy in `text`. Secondary information (lead paragraphs, dates, meta, footer) is `muted`.
-- `accent` is the only hue. Use it for links, outline buttons, disclosure toggles, the "decision waiting" flag, errors and progress fills. Never for decoration, labels or headings. In POps, task titles in lists are `text`, not red.
+- `accent` is the only hue. Use it for links, outline buttons, disclosure toggles, errors and progress fills. Never for decoration, labels or headings. In POps, task titles in lists are `text`, not red.
 - Hover on any accent text goes to `accent-muted`.
 - Separate with `border` hairlines only where rows are scanned (the header, the footer, card edges, list rows). Elsewhere separate with space.
 - Text on an `accent` or `text` fill (a hovered button, an active segment) is `bg`.
@@ -72,5 +72,6 @@ Some pages deliberately carry their own palette and must not leak into these tok
 
 - Fonts: Literata and Fira Code are loaded from Google Fonts through `next/font`; no font files are committed, so none are stored here.
 - Components are plain CSS classes, not a component library, so the component guides here describe CSS classes in `styles/globals.css` and `app/pops/pops.css`; the artifact shows static previews of them.
-- Not built as cards: the media lightbox, the podcast show card and episode list, story cards, the Reading River project panels and contact box, the Bayesian game's controls, and POps's history log, quiz marker and delete dialog. Their classes are still in the source stylesheets.
+- Not built as guides: the media lightbox, the podcast show card and episode list, story cards, the Reading River project panels and contact box, the Bayesian game's controls, and POps's history log, proposals, quiz marker and delete dialog. Their classes are still in the source stylesheets.
+- Unused POps styles: `pops.css` still defines the pre-v2 decision panel, "decision waiting" flag, task-list header and filters, mode switch and checklist, but no page renders them. Don't build on them.
 - Skipped values: page-specific palettes listed above; the stray literals `#fffdf8`, `#f8f5ef`, `#e5e0d6`, `#a32d27`, `#4b4b4b`, `#1b4e7b`, `#141414` in page scripts.
