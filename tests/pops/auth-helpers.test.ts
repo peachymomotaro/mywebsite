@@ -6,25 +6,24 @@ import { safeNextPath } from "@/lib/pops/paths";
 import { hashPassword } from "@/lib/reading-river/auth";
 
 describe("POps owner password", () => {
-  it("prefers a scrypt hash, then POPS_PASSWORD, then the legacy QB password", () => {
+  it("reads only the configured hash", () => {
     expect(getPasswordConfig({ POPS_PASSWORD_HASH: "h", POPS_PASSWORD: "p", QB_PASSWORD: "q" })).toEqual({ kind: "hash", value: "h" });
-    expect(getPasswordConfig({ POPS_PASSWORD: "p", QB_PASSWORD: "q" })).toEqual({ kind: "plain", value: "p", legacy: false });
-    expect(getPasswordConfig({ QB_PASSWORD: "q" })).toEqual({ kind: "plain", value: "q", legacy: true });
+    expect(getPasswordConfig({ POPS_PASSWORD: "p", QB_PASSWORD: "q" })).toEqual({ kind: "missing" });
+    expect(getPasswordConfig({ QB_PASSWORD: "q" })).toEqual({ kind: "missing" });
     expect(getPasswordConfig({})).toEqual({ kind: "missing" });
   });
 
-  it("verifies against a hash and against plain configuration", async () => {
+  it("accepts the correct password for a valid hash", async () => {
     const hash = await hashPassword("correct horse");
     expect(await checkOwnerPassword("correct horse", { kind: "hash", value: hash })).toBe(true);
     expect(await checkOwnerPassword("wrong", { kind: "hash", value: hash })).toBe(false);
-    expect(await checkOwnerPassword("pw", { kind: "plain", value: "pw", legacy: false })).toBe(true);
-    expect(await checkOwnerPassword("pw ", { kind: "plain", value: "pw", legacy: false })).toBe(false);
+    expect(await checkOwnerPassword("", { kind: "hash", value: hash })).toBe(false);
   });
 
-  it("refuses every login when no password is configured, including an empty one", async () => {
-    expect(await checkOwnerPassword("", { kind: "missing" })).toBe(false);
+  it("fails closed for missing or malformed hashes", async () => {
     expect(await checkOwnerPassword("anything", { kind: "missing" })).toBe(false);
-    expect(await checkOwnerPassword("", { kind: "plain", value: "", legacy: false })).toBe(false);
+    expect(await checkOwnerPassword("anything", { kind: "hash", value: "scrypt$zz$zz" })).toBe(false);
+    expect(await checkOwnerPassword("anything", { kind: "hash", value: "legacy password" })).toBe(false);
   });
 
   it("never stores raw session tokens", () => {
