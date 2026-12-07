@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { PasskeyControl } from "@/components/pops/PasskeyControl";
+import { getPasswordConfig } from "@/lib/pops/auth";
 import { workAction } from "@/app/pops/work-actions";
 import { CopyButton } from "@/components/pops/CopyButton";
 import { WorkForm } from "@/components/pops/WorkForm";
@@ -20,6 +22,9 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       <li><Link href="/pops/pipelines">Pipelines</Link></li>
       <li><Link href="/pops/playbook">Playbook</Link></li>
     </ul>
+    <h2>Passkeys</h2>
+    <p>Use your device passcode, Face ID or Touch ID to sign in.</p>
+    {getPasswordConfig().kind !== "missing" && <PasskeyControl register />}
     <h2>Automatic execution</h2>
     <WorkForm action={workAction.bind(null, { action: "preferences" })} label="Save preference">
       <input type="hidden" name="setting" value="autoGitHub" />

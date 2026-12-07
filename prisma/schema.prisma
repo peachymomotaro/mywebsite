@@ -872,3 +872,21 @@ model PopsQuizQuestion {
   @@unique([paperId, position])
   @@index([markedAt])
 }
+
+// Owner-only WebAuthn credentials. Private keys never leave the authenticator.
+model PopsPasskey {
+  id         String   @id
+  publicKey  String
+  counter    BigInt   @default(0)
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime?
+}
+
+model PopsPasskeyChallenge {
+  id          String   @id
+  kind        String
+  sessionId   String?
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+}

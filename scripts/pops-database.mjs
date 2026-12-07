@@ -11,7 +11,7 @@ const legacy = join(root, "prisma/migrations");
 const dedicated = join(root, "prisma/pops-migrations");
 const historyTable = "_pops_schema_migrations";
 const copyTable = "_pops_copy_state";
-const additiveTables = ["PopsDraftQuestion", "PopsDraftReference", "PopsDraftResponse"];
+const additiveTables = ["PopsDraftQuestion", "PopsDraftReference", "PopsDraftResponse", "PopsPasskey", "PopsPasskeyChallenge"];
 const tableName = /^(?:Pops[A-Za-z0-9]+|RateLimitBucket)$/;
 const identifier = (name) => '"' + name.replaceAll('"', '""') + '"';
 const tablePath = (name) => 'public.' + identifier(name);

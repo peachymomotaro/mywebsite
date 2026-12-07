@@ -53,3 +53,9 @@ describe("redirect and header parsing", () => {
     expect(readBearerToken(null)).toBeNull();
   });
 });
+
+it("explicitly disables every password fallback", async () => {
+  const config = getPasswordConfig({ POPS_PASSWORD_DISABLED: "true", POPS_PASSWORD: "p", QB_PASSWORD: "q", POPS_PASSWORD_HASH: "h" });
+  expect(config).toEqual({ kind: "missing" });
+  expect(await checkOwnerPassword("p", config)).toBe(false);
+});
