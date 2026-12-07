@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { verifyPassword } from "@/lib/reading-river/auth";
 import { getPopsDb } from "@/lib/pops/db";
 
@@ -13,33 +13,23 @@ export function createOpaqueToken(bytes = 32) {
   return randomBytes(bytes).toString("base64url");
 }
 
-function safeEqualText(left: string, right: string) {
-  const a = createHash("sha256").update(left).digest();
-  const b = createHash("sha256").update(right).digest();
-  return timingSafeEqual(a, b) && left.length === right.length;
-}
-
 export type PasswordConfig =
   | { kind: "hash"; value: string }
-  | { kind: "plain"; value: string; legacy: boolean }
   | { kind: "missing" };
 
 export function getPasswordConfig(env: Record<string, string | undefined> = process.env): PasswordConfig {
   if (env.POPS_PASSWORD_HASH) return { kind: "hash", value: env.POPS_PASSWORD_HASH };
-  if (env.POPS_PASSWORD) return { kind: "plain", value: env.POPS_PASSWORD, legacy: false };
-  // Continuity with the retired QB login: the same password keeps working
-  // until POPS_PASSWORD_HASH is configured.
-  if (env.QB_PASSWORD) return { kind: "plain", value: env.QB_PASSWORD, legacy: true };
   return { kind: "missing" };
 }
+
+const scryptPasswordHash = /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/i;
 
 export async function checkOwnerPassword(
   candidate: string,
   config: PasswordConfig = getPasswordConfig(),
 ) {
-  if (!candidate || config.kind === "missing") return false;
-  if (config.kind === "hash") return verifyPassword(candidate, config.value);
-  return safeEqualText(candidate, config.value);
+  if (!candidate || config.kind === "missing" || !scryptPasswordHash.test(config.value)) return false;
+  return verifyPassword(candidate, config.value);
 }
 
 export function getPopsCookieOptions() {

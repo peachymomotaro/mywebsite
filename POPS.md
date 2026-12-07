@@ -4,6 +4,24 @@ See [POps database cutover](POPS-DATABASE.md) for dedicated database setup and m
 
 Your turn shows the questions you can answer. Agent queue shows the next action on each agent task. Projects group work and ideas under Work, Learn, Writing, Experiments and Personal. Standalone tasks need only a workspace. Ideas do not enter either queue until you turn one into a task.
 
+## Set the owner password
+
+Run this from the website checkout with Node.js 22. The prompt hides your
+input. Only the scrypt hash is printed.
+
+```zsh
+zsh -fc '
+  IFS= read -rs "pops_password?New POps password: " </dev/tty || exit 1
+  print -u2
+  printf "%s" "$pops_password" | node --experimental-strip-types scripts/hash-pops-password.mjs
+'
+```
+
+Set the complete output as `POPS_PASSWORD_HASH` in Vercel, using a Sensitive
+variable for Preview or Production. Use a separate preview password. For local
+development, set the hash in your ignored `.env.local` and escape each dollar
+sign as `\$` so Next.js loads it literally.
+
 ## Work with an agent
 
 - Open **Settings → Agent connections** and use the MCP URL shown there. Reconnect and refresh discovery after updating POps. In OAuth consent, select the standing task-management permission for a trusted connection. Clients that request a specific scope list need to request `tasks:manage` explicitly. Clients that omit the scope list can use the consent checkbox. Scripts can use a scoped bearer key from the same page.

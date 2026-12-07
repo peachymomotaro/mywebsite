@@ -4,6 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { databaseConnectionOptions } from "../lib/reading-river/database-connection.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const legacy = join(root, "prisma/migrations");
@@ -31,7 +32,8 @@ function directUrl(name) {
 }
 
 async function withClient(url, fn) {
-  const client = new pg.Client({ connectionString: url.href });
+  const { Client = pg.Client, ...options } = databaseConnectionOptions(url.href);
+  const client = new Client(options);
   await client.connect();
   try {
     return await fn(client);
