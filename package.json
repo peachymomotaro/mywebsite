@@ -20,6 +20,8 @@
     "@neon/env": "^2.1.19",
     "@prisma/adapter-pg": "^6.18.0",
     "@prisma/client": "^6.18.0",
+    "@simplewebauthn/browser": "13.2.2",
+    "@simplewebauthn/server": "13.2.2",
     "@vercel/analytics": "^2.0.1",
     "@vercel/speed-insights": "^2.0.0",
     "gsap": "^3.15.1",

@@ -25,6 +25,7 @@ export type PasswordConfig =
   | { kind: "missing" };
 
 export function getPasswordConfig(env: Record<string, string | undefined> = process.env): PasswordConfig {
+  if (env.POPS_PASSWORD_DISABLED === "true") return { kind: "missing" };
   if (env.POPS_PASSWORD_HASH) return { kind: "hash", value: env.POPS_PASSWORD_HASH };
   if (env.POPS_PASSWORD) return { kind: "plain", value: env.POPS_PASSWORD, legacy: false };
   // Continuity with the retired QB login: the same password keeps working
