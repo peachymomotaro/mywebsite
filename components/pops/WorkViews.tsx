@@ -41,6 +41,8 @@ export function NewTask({ projects, projectId, originTaskId }: { projects: PopsP
       <label>Finished when <input name="completionCondition" required maxLength={1000} /></label>
       <label>Next agent action <input name="nextAction" maxLength={600} /></label>
       <label>Or a question for yourself <input name="question" maxLength={600} /></label>
+      <label>Start date (optional) <input name="startDate" type="date" /></label>
+      <label>Due date (optional) <input name="dueDate" type="date" /></label>
       <label>Evidence link <input name="evidence" type="url" /></label>
     </WorkForm>
   </details>;
