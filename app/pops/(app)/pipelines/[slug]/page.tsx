@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { archivePipelineAction, restorePipelineAction, reviewProposalAction, savePipelineAction } from "@/app/pops/actions";
+import { archivePipelineAction, restorePipelineAction, savePipelineAction } from "@/app/pops/actions";
+import { approvalFormId, PipelineProposalDraft, PipelineProposalReview } from "@/components/pops/PipelineProposalReview";
 import { PipelineFields } from "@/components/pops/PipelineFields";
 import { DeletePipelineControl } from "@/components/pops/DeletePipelineControl";
 import { WORKSPACES } from "@/lib/pops/constants";
 import { assembleInstructions } from "@/lib/pops/instructions";
 import { formatDateTime } from "@/lib/pops/format";
-import { getCurrentPlaybook, getPipeline, getProposal, isSystemPipeline, listSupersededPipelineProposals } from "@/lib/pops/library";
+import { getPipelineProposalPreview } from "@/lib/pops/pipeline-proposal-review";
+import { getCurrentPlaybook, getPipeline, isSystemPipeline, listReviewedPipelineProposals } from "@/lib/pops/library";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -18,172 +20,138 @@ export default async function PipelinePage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ edit?: string; proposal?: string; error?: string }>;
+  searchParams: Promise<{ edit?: string; proposal?: string; review?: string; applied?: string; error?: string }>;
 }) {
   const { slug } = await params;
-  const { edit, proposal: proposalId, error } = await searchParams;
+  const { edit, proposal: proposalId, review, applied, error } = await searchParams;
   const pipeline = await getPipeline(slug);
   if (!pipeline) notFound();
   const current = pipeline.versions.find((v) => v.version === pipeline.currentVersion)!;
-  const [retired, effective] = await Promise.all([
-    listSupersededPipelineProposals(pipeline.id),
+  const pending = pipeline.proposals.filter(({ kind }) => kind === "pipeline_change");
+  const selected = proposalId ? pending.find(({ id }) => id === proposalId) : review === "1" ? pending[0] : undefined;
+  const others = pending.filter(({ id }) => id !== selected?.id);
+  const [reviewed, effective, preview] = await Promise.all([
+    listReviewedPipelineProposals(pipeline.id),
     getCurrentPlaybook().then((playbook) => assembleInstructions(playbook, { name: pipeline.name, selected: current },
       pipeline.workspace ? WORKSPACES[pipeline.workspace].boundaries : [])),
+    selected ? getPipelineProposalPreview(slug, current, selected) : null,
   ]);
-  const proposal = proposalId ? await getProposal(proposalId) : null;
-  const applying = proposal && proposal.status === "pending" && proposal.pipelineId === pipeline.id ? proposal : null;
-  const editing = edit === "1" || Boolean(applying);
   const back = `/pops/pipelines/${slug}`;
+  const editing = edit === "1" && !selected;
+  const appliedVersion = /^\d+$/.test(applied ?? "") && Number(applied) <= current.version ? Number(applied) : null;
 
   return (
     <>
-      <p className="pops-small pops-muted"><Link href="/pops/pipelines">All pipelines</Link></p>
-      <div className="pops-pagehead">
-        <h1>{pipeline.name}</h1>
-        {!editing ? <Link href={`${back}?edit=1`}>Edit</Link> : null}
-      </div>
-      <p className="pops-lede">
-        {pipeline.summary}
-        <br />
-        <span className="pops-small">
-          For {pipeline.workspace ? WORKSPACES[pipeline.workspace].label : "any workspace"}, version {pipeline.currentVersion}.
-          {pipeline.archived ? " Archived." : ""}
-        </span>
-      </p>
-      {error ? <p className="pops-notice pops-error" role="alert">{error}</p> : null}
-
-      {editing ? (
-        <form action={savePipelineAction}>
-          <input type="hidden" name="slug" value={slug} />
-          <input type="hidden" name="baseVersion" value={pipeline.currentVersion} />
-          {pipeline.proposals.length ? (
-            <section className="pops-proposal" aria-labelledby="review-proposals">
-              <h2 id="review-proposals">Changes to {pipeline.name} ({pipeline.slug})</h2>
-              <p className="pops-small pops-muted">
-                Choose what this version includes. Obsolete suggestions can be marked replaced; other suggestions stay pending.
-                Nothing is applied until you edit the instructions and save.
-              </p>
-              {pipeline.proposals.map((p) => (
-                <div key={p.id} style={{ marginBottom: 14 }}>
-                  <input type="hidden" name={`proposalRevision:${p.id}`} value={p.revision} />
-                  <label htmlFor={`resolution-${p.id}`}><strong>{p.title}</strong></label>
-                  {p.rationale ? <p className="pops-small">{p.rationale.slice(0, 230)}{p.rationale.length > 230 ? "…" : ""}</p> : null}
-                  {retired.some((old) => old.supersededById === p.id) ? (
-                    <p className="pops-small pops-muted">
-                      Replaces: {retired.filter((old) => old.supersededById === p.id).map((old) => old.title).join("; ")}
-                    </p>
-                  ) : null}
-                  {p.baseVersion && p.baseVersion !== pipeline.currentVersion
-                    ? <p className="pops-small pops-error">Suggested against v{p.baseVersion}; compare with current v{pipeline.currentVersion} before applying.</p>
-                    : null}
-                  <select
-                    id={`resolution-${p.id}`}
-                    name={`proposalResolution:${p.id}`}
-                    defaultValue={p.id === applying?.id ? "include" : "keep"}
-                    aria-label={`How to resolve: ${p.title}`}
-                  >
-                    <option value="keep">Keep for later</option>
-                    <option value="include">Include in this version</option>
-                    <option value="supersede">Replaced by this version</option>
-                  </select>
-                  <details className="pops-more"><summary>Read proposed change</summary><div className="pops-pre">{p.body}</div></details>
-                </div>
-              ))}
-            </section>
-          ) : null}
-          <PipelineFields values={{ ...pipeline, instructions: current.instructions, expectedEvidence: current.expectedEvidence, modules: effective.modules }} currentInstructions={current.instructions} />
-          <div className="pops-actions">
-            <button type="submit">Save as v{pipeline.currentVersion + 1}</button>
-            <Link href={back}>Cancel</Link>
-          </div>
-        </form>
+      <p className="pops-small"><Link href="/pops/pipelines">All pipelines</Link></p>
+      <h1>{pipeline.name}</h1>
+      <p className="pops-meta">Current version {pipeline.currentVersion}{pipeline.archived ? ", archived" : ""}</p>
+      {error && <p className="pops-notice pops-error" role="alert">{error}</p>}
+      {appliedVersion && <p className="pops-notice" role="status">Proposal applied. Version {appliedVersion} published.</p>}
+      {selected ? (
+        <PipelineProposalReview slug={slug} current={current} proposal={selected} otherProposals={others} preview={preview} />
       ) : (
         <>
-          <div className="pops-pre">{current.instructions}</div>
-          {!!effective.modules.length && <p>Shared standards {effective.modules.map(({ slug, version, title }) => `${title} (${slug} v${version})`).join(", ")}</p>}
-          <details className="pops-more"><summary>Effective prompt instructions</summary><div className="pops-pre">{effective.text}</div></details>
-          {current.expectedEvidence ? <p className="pops-small pops-muted" style={{ marginTop: 12 }}>Expected evidence: {current.expectedEvidence}</p> : null}
+          {proposalId && <p className="pops-muted">This proposal is no longer pending for this pipeline.</p>}
+          <p className="pops-lede">{pipeline.summary}</p>
+          {pending.length > 0 && <p><Link href={`${back}?review=1`}>Review pending changes ({pending.length})</Link></p>}
+          {!editing && <div className="pops-pre pops-description">{current.instructions}</div>}
         </>
       )}
 
-      {pipeline.proposals.length && !editing ? (
-        <section aria-labelledby="h-proposals">
-          <h2 id="h-proposals">Suggested changes ({pipeline.proposals.length})</h2>
-          <p className="pops-small">Target: {pipeline.name} ({pipeline.slug}). Review them together, then save one new version.</p>
-          <Link href={`${back}?edit=1`}>Review suggestions</Link>
-          <details className="pops-more">
-            <summary>Individual suggestions</summary>
-            {pipeline.proposals.map((p) => (
-              <div key={p.id} className="pops-proposal">
-                <strong>{p.title}</strong>
-                <div className="pops-actions">
-                  <Link href={`${back}?proposal=${p.id}`}>Review this one</Link>
-                  <form action={reviewProposalAction}>
-                    <input type="hidden" name="proposalId" value={p.id} />
-                    <input type="hidden" name="proposalRevision" value={p.revision} />
-                    <input type="hidden" name="decision" value="reject" />
-                    <input type="hidden" name="back" value={back} />
-                    <button type="submit" className="pops-link-button">Reject</button>
-                  </form>
-                </div>
-              </div>
-            ))}
-          </details>
-        </section>
-      ) : null}
-
-      {retired.length ? (
+      <details className="pops-more pops-pipeline-advanced" open={editing || undefined}>
+        <summary>Advanced options</summary>
+        <details className="pops-more" open={editing || undefined}>
+          <summary>Edit pipeline</summary>
+          <form action={savePipelineAction}>
+            <input type="hidden" name="slug" value={slug} />
+            <input type="hidden" name="baseVersion" value={pipeline.currentVersion} />
+            <PipelineFields values={{ ...pipeline, instructions: current.instructions, expectedEvidence: current.expectedEvidence, modules: effective.modules }} currentInstructions={current.instructions} />
+            <div className="pops-actions">
+              <button type="submit" className="pops-secondary">Save pipeline changes</button>
+            </div>
+          </form>
+        </details>
         <details className="pops-more">
-          <summary>Superseded and withdrawn suggestions ({retired.length})</summary>
-          <ul className="pops-list">
-            {retired.map((p) => (
-              <li key={p.id}>
-                <strong>{p.title}</strong>
-                <p className="pops-small pops-muted">{p.status} · {p.reviewNote}{p.supersededById ? ` · Replacement: ${p.supersededById}` : ""}</p>
+          <summary>Workspace, expected evidence and shared standards</summary>
+          <p>{pipeline.workspace ? WORKSPACES[pipeline.workspace].label : "Any workspace"}</p>
+          {current.expectedEvidence && <p className="pops-description">{current.expectedEvidence}</p>}
+          {effective.modules.length > 0 && <ul>
+            {effective.modules.map(({ slug, version, title }) => <li key={slug}>{title}, v{version}</li>)}
+          </ul>}
+          <details className="pops-more">
+            <summary>Effective prompt instructions</summary>
+            <div className="pops-pre pops-description">{effective.text}</div>
+          </details>
+        </details>
+        {selected && preview && <PipelineProposalDraft slug={slug} proposal={selected} version={current.version} instructions={preview.instructions} editing />}
+        {selected && (
+          <details className="pops-more">
+            <summary>Proposal history and supersession</summary>
+            <p><Link href={`/pops/pipelines?history=${selected.id}#proposal-history`}>View proposal history</Link></p>
+            {preview && others.length > 0 && <fieldset className="pops-review-supersede">
+              <legend>Supersede when this change is applied</legend>
+              {others.map((other) => <label className="pops-check" key={other.id}>
+                <input type="checkbox" name="supersedes" value={`${other.id}:${other.revision}`} form={approvalFormId} />
+                {other.title}
+              </label>)}
+            </fieldset>}
+          </details>
+        )}
+
+        {reviewed.length ? (
+          <details className="pops-more">
+            <summary>Reviewed proposals ({reviewed.length})</summary>
+            <ul className="pops-list">
+              {reviewed.map((p) => (
+                <li key={p.id}>
+                  <strong>{p.title}</strong>
+                  <p className="pops-small pops-muted">{p.reviewNote || p.status} <Link href={`/pops/pipelines?history=${p.id}#proposal-history`}>View history</Link></p>
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+
+        <details className="pops-more">
+          <summary>Version history ({pipeline.versions.length})</summary>
+          <ol className="pops-history">
+            {pipeline.versions.map((v) => (
+              <li key={v.id}>
+                <details>
+                  <summary>
+                    <span className="pops-when">v{v.version}</span>
+                    <span className="pops-summary">
+                      {v.changeNote} <span className="pops-meta">{formatDateTime(v.createdAt)}, {v.actorLabel ?? v.author}</span>
+                    </span>
+                  </summary>
+                  <div className="pops-entry-body">
+                    <div className="pops-pre pops-description">{v.instructions}</div>
+                    {v.version !== pipeline.currentVersion && <form action={restorePipelineAction}>
+                      <input type="hidden" name="slug" value={slug} />
+                      <input type="hidden" name="baseVersion" value={pipeline.currentVersion} />
+                      <input type="hidden" name="restoreVersion" value={v.version} />
+                      <label>Reason <input name="reason" required maxLength={800} /></label>
+                      <button type="submit" className="pops-secondary">Restore version {v.version}</button>
+                    </form>}
+                  </div>
+                </details>
               </li>
             ))}
-          </ul>
+          </ol>
         </details>
-      ) : null}
 
-      <details className="pops-more" style={{ marginTop: 32 }}>
-        <summary>Version history ({pipeline.versions.length})</summary>
-        <ol className="pops-history">
-          {pipeline.versions.map((v) => (
-            <li key={v.id}>
-              <details>
-                <summary>
-                  <span className="pops-when">v{v.version}</span>
-                  <span className="pops-summary">
-                    {v.changeNote} <span className="pops-meta">{formatDateTime(v.createdAt)}{` · ${v.actorLabel ?? v.author}`}</span>
-                  </span>
-                </summary>
-                <div className="pops-entry-body">
-                  <div className="pops-pre">{v.instructions}</div>
-                  {v.version !== pipeline.currentVersion && <form action={restorePipelineAction}>
-                    <input type="hidden" name="slug" value={slug} />
-                    <input type="hidden" name="baseVersion" value={pipeline.currentVersion} />
-                    <input type="hidden" name="restoreVersion" value={v.version} />
-                    <label>Reason <input name="reason" required maxLength={800} /></label>
-                    <button type="submit" className="pops-secondary">Restore version {v.version}</button>
-                  </form>}
-                </div>
-              </details>
-            </li>
-          ))}
-        </ol>
+        <details className="pops-more">
+          <summary>Archive or delete</summary>
+          <form action={archivePipelineAction}>
+            <input type="hidden" name="slug" value={slug} />
+            <input type="hidden" name="archived" value={pipeline.archived ? "false" : "true"} />
+            <input type="hidden" name="baseVersion" value={pipeline.currentVersion} />
+            {!pipeline.archived && <label>Replacement pipeline slug <input name="replacement" /></label>}
+            <button type="submit" className="pops-link-button pops-small">{pipeline.archived ? "Restore this pipeline" : "Archive this pipeline"}</button>
+          </form>
+          {!isSystemPipeline(pipeline.slug) && !pipeline.versions.some((v) => v.version === 1 && v.author === "system") ? <DeletePipelineControl id={pipeline.id} name={pipeline.name} /> : null}
+        </details>
       </details>
-
-      <div className="pops-actions">
-        <form action={archivePipelineAction}>
-          <input type="hidden" name="slug" value={slug} />
-          <input type="hidden" name="archived" value={pipeline.archived ? "false" : "true"} />
-          <input type="hidden" name="baseVersion" value={pipeline.currentVersion} />
-          {!pipeline.archived && <label>Replacement pipeline slug <input name="replacement" /></label>}
-          <button type="submit" className="pops-link-button pops-small">{pipeline.archived ? "Restore this pipeline" : "Archive this pipeline"}</button>
-        </form>
-        {!isSystemPipeline(pipeline.slug) && !pipeline.versions.some((v) => v.version === 1 && v.author === "system") ? <DeletePipelineControl id={pipeline.id} name={pipeline.name} /> : null}
-      </div>
     </>
   );
 }

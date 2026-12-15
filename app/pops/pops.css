@@ -313,3 +313,31 @@
 .pops-work-prompt pre, .pops-legacy-evidence { white-space: pre-wrap; overflow-wrap: anywhere; }
 .pops-work-add { margin-bottom: 24px; }
 .pops :is(a, button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* Pipeline proposal review */
+.pops .pops-review h2 { margin: 32px 0 6px; font-size: 1.25rem; overflow-wrap: anywhere; }
+.pops .pops-review-rationale { color: var(--muted); max-width: 65ch; }
+.pops .pops-review h3 { margin: 24px 0 8px; }
+.pops-review-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0 0 14px;
+}
+.pops-review-excerpt h4 { margin: 0 0 8px; color: var(--muted); font-size: 0.86rem; font-weight: 600; }
+.pops-review-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.93rem; }
+.pops-review-context { padding: 3px 12px; color: var(--muted); }
+.pops-review-mark { background: var(--bg-elevated); border-radius: 6px; padding: 8px 12px; }
+.pops .pops-review-mark p { margin: 0 0 4px; font-size: 0.8rem; }
+.pops .pops-review-decisions { gap: 8px 18px; margin-top: 20px; }
+.pops .pops-review-decisions :is(a, button) { display: inline-flex; align-items: center; min-height: 36px; }
+.pops .pops-review-draft { min-height: 15em; }
+.pops details.pops-pipeline-advanced { margin-top: 40px; }
+.pops-review-supersede { margin: 8px 0; border: 0; padding: 0; }
+
+@media (max-width: 600px) {
+  .pops .pops-review h2 { margin-top: 24px; }
+  .pops .pops-review h3 { margin-top: 18px; }
+  .pops-review-comparison { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .pops-review-context-repeated { display: none; }
+}

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { renderToStaticMarkup } from "react-dom/server";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 import { execFileSync } from "node:child_process";
@@ -44,9 +45,12 @@ import * as oauthRegisterRoute from "@/app/api/pops/oauth/register/route";
 import * as oauthRevokeRoute from "@/app/api/pops/oauth/revoke/route";
 import * as oauthMetadataRoute from "@/app/.well-known/oauth-protected-resource/api/pops/mcp/route";
 import { createPopsSession, revokePopsSession, validatePopsSession } from "@/lib/pops/auth";
-import { createPipeline, createProposal, deletePipeline, ensurePopsDefaults, getCurrentPlaybook, getPipeline,
-  getPipelineVersion, listPipelines, savePipelineVersion, savePlaybookVersion } from "@/lib/pops/library";
-import { deletePipelineAction } from "@/app/pops/actions";
+import { approvePipelineProposal, createPipeline, createProposal, deletePipeline, ensurePopsDefaults, getCurrentPlaybook, getPipeline,
+  getPipelineVersion, listPipelines, preparePipelineProposal, restorePipelineVersion, reviewProposal, savePipelineVersion, savePlaybookVersion } from "@/lib/pops/library";
+import { getPipelineProposalPreview } from "@/lib/pops/pipeline-proposal-review";
+import PipelinePage from "@/app/pops/(app)/pipelines/[slug]/page";
+import PipelinesPage from "@/app/pops/(app)/pipelines/page";
+import { deletePipelineAction, savePipelineAction } from "@/app/pops/actions";
 import { obsidianOwnerAction } from "@/app/pops/obsidian-actions";
 import { GET as exportResearch } from "@/app/pops/(app)/ideas/[id]/export/route";
 import { workAction } from "@/app/pops/work-actions";
@@ -138,6 +142,153 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       await revokePopsSession(session, now);
       expect(await validatePopsSession(session, now)).toBeNull();
     });
+
+  async function triageFixture() {
+    return createPipeline({
+      slug: "anki-triage", name: "Anki triage", workspace: null, summary: "Review missed cards.",
+      instructions: "Review every card.\nRewrite the original note.\nReport evidence.", expectedEvidence: "Anki note IDs.",
+    });
+  }
+
+  it("opens grouped pipeline suggestions in review", async () => {
+    await triageFixture();
+    const proposal = await pendingTriageChange();
+    const page = renderToStaticMarkup(await PipelinesPage({ searchParams: Promise.resolve({}) }));
+    expect(page).toContain(`href="/pops/pipelines/anki-triage?proposal=${proposal.id}">Review changes to Anki triage`);
+    expect(page).not.toContain('href="/pops/pipelines/anki-triage?edit=1"');
+  });
+
+  it("refuses the unchanged save submitted by the old grouped review", async () => {
+    await triageFixture();
+    const pipeline = await getPipeline("anki-triage");
+    const current = pipeline!.versions[0];
+    const { proposal } = await createProposal({ kind: "pipeline_change", pipelineSlug: pipeline!.slug, title: "Keep the original card",
+      body: "Create separate extension cards.", rationale: "", supersedes: [] });
+    cookieJar.value = await createPopsSession();
+    const submission = form({
+      slug: pipeline!.slug, name: pipeline!.name, summary: pipeline!.summary, workspace: pipeline!.workspace ?? "",
+      baseVersion: String(current.version), instructions: current.instructions.replace(/\r?\n/g, "\r\n"),
+      expectedEvidence: current.expectedEvidence, changeNote: "",
+      [`proposalRevision:${proposal.id}`]: String(proposal.revision), [`proposalResolution:${proposal.id}`]: "keep",
+    });
+    await expect(savePipelineAction(submission)).rejects.toThrow("error=Nothing%20changed");
+    const saved = await getPipeline(pipeline!.slug);
+    expect(saved?.currentVersion).toBe(current.version);
+    expect(saved?.proposals.map(({ id }) => id)).toContain(proposal.id);
+  });
+
+  async function pendingTriageChange(title = "Keep the original card") {
+    return (await createProposal({ kind: "pipeline_change", pipelineSlug: "anki-triage", title,
+      body: "Create separate extension cards.", rationale: "Keep the review history." })).proposal;
+  }
+
+  async function prepareTriageChange(proposal: Awaited<ReturnType<typeof pendingTriageChange>>, baseVersion = 1) {
+    const slug = "anki-triage";
+    const current = (await getPipelineVersion(slug))!.version;
+    const instructions = current.instructions.replace("Rewrite the original note.", "Keep the original note. Create separate cards.");
+    const prepared = await preparePipelineProposal(slug, {
+      proposalId: proposal.id, revision: proposal.revision, baseVersion, instructions,
+    });
+    const preview = await getPipelineProposalPreview(slug, current, prepared);
+    expect(preview?.instructions).toBe(instructions);
+    return { proposalId: proposal.id, revision: prepared.revision, baseVersion, previewHash: preview!.hash };
+  }
+
+  it("lets an agent submit a version-pinned draft for owner review without publishing it", async () => {
+    const pipeline = await triageFixture();
+    const input = {
+      kind: "pipeline_change", pipelineSlug: pipeline.slug, title: "Keep the original card", body: "Create separate cards.",
+      instructionDraft: { baseVersion: 1, instructions: "Review every card.\nKeep the original note.\nReport evidence." },
+    };
+    const result = await proposalsRoute.POST(api("/api/pops/v1/proposals", { body: input }), undefined);
+    expect(result.status).toBe(201);
+    const saved = (await getPipeline(pipeline.slug))!;
+    expect(saved.currentVersion).toBe(1);
+    expect((await getPipelineProposalPreview(pipeline.slug, saved.versions[0], saved.proposals[0]))?.instructions)
+      .toBe(input.instructionDraft.instructions);
+    const stale = await proposalsRoute.POST(api("/api/pops/v1/proposals", {
+      body: { ...input, instructionDraft: { ...input.instructionDraft, baseVersion: 2 } },
+    }), undefined);
+    expect(stale.status).toBe(409);
+  });
+
+  it("publishes the exact preview once, even when approval is retried concurrently", async () => {
+    const pipeline = await triageFixture();
+    const proposal = await pendingTriageChange();
+    const other = await pendingTriageChange("Add an evidence note");
+    const current = (await getPipelineVersion(pipeline.slug))!.version;
+    expect(await getPipelineProposalPreview(pipeline.slug, current, proposal)).toBeNull();
+    await expect(reviewProposal(proposal.id, "accepted", "")).rejects.toThrow(/Approve and apply/);
+    const request = await prepareTriageChange(proposal);
+    const page = renderToStaticMarkup(await PipelinePage({
+      params: Promise.resolve({ slug: pipeline.slug }), searchParams: Promise.resolve({ proposal: proposal.id }),
+    }));
+    expect(page).toContain("Rewrite the original note.");
+    expect(page).toContain("Keep the original note. Create separate cards.");
+    expect(page).toContain("Approve and apply");
+    expect(page).toContain("Add an evidence note");
+
+    const [applied, retry] = await Promise.all([
+      approvePipelineProposal(pipeline.slug, request), approvePipelineProposal(pipeline.slug, request),
+    ]);
+    expect([applied.version, retry.version]).toEqual([2, 2]);
+    expect([applied.duplicate, retry.duplicate].sort()).toEqual([false, true]);
+    const saved = (await getPipeline(pipeline.slug))!;
+    expect(saved.versions.map(({ version }) => version)).toEqual([2, 1]);
+    expect(saved.versions[0]).toMatchObject({
+      instructions: "Review every card.\nKeep the original note. Create separate cards.\nReport evidence.",
+      expectedEvidence: current.expectedEvidence, moduleRefs: current.moduleRefs, snapshot: current.snapshot,
+    });
+    expect(saved.proposals.map(({ id }) => id)).toEqual([other.id]);
+    expect(await prisma.popsProposalRevision.findMany({ where: { proposalId: proposal.id }, orderBy: { revision: "asc" },
+      select: { action: true } })).toEqual([{ action: "created" }, { action: "prepared" }, { action: "accepted" }]);
+  });
+
+  it("blocks stale previews and requires a fresh comparison against the current version", async () => {
+    const pipeline = await triageFixture();
+    const proposal = await pendingTriageChange();
+    const request = await prepareTriageChange(proposal);
+    await expect(approvePipelineProposal(pipeline.slug, { ...request, previewHash: "unreviewed" })).rejects.toThrow(/preview changed/i);
+    await savePipelineVersion(pipeline.slug, { instructions: "New requirement.\n" + (await getPipelineVersion(pipeline.slug))!.version.instructions,
+      baseVersion: 1, changeNote: "Add a requirement" });
+    const atNewHead = (await getPipeline(pipeline.slug))!;
+    expect(await getPipelineProposalPreview(pipeline.slug, atNewHead.versions[0], atNewHead.proposals[0])).toBeNull();
+    await expect(approvePipelineProposal(pipeline.slug, request)).rejects.toThrow(/pipeline changed/i);
+    await expect(approvePipelineProposal(pipeline.slug, { ...request, baseVersion: 2 })).rejects.toThrow(/prepare/i);
+    const revised = await prepareTriageChange(atNewHead.proposals[0], 2);
+    await expect(approvePipelineProposal(pipeline.slug, { ...revised, revision: request.revision })).rejects.toThrow(/proposal/i);
+    await approvePipelineProposal(pipeline.slug, revised);
+    expect((await getPipelineVersion(pipeline.slug))!.version.instructions).toMatch(/^New requirement\./);
+  });
+
+  it("rolls back publication and acceptance if a selected supersession is stale", async () => {
+    const pipeline = await triageFixture();
+    const proposal = await pendingTriageChange();
+    const older = await pendingTriageChange("Old suggestion");
+    const request = await prepareTriageChange(proposal);
+    await expect(approvePipelineProposal(pipeline.slug, { ...request, supersedes: { [older.id]: older.revision + 1 } }))
+      .rejects.toThrow(/source proposal changed/i);
+    expect((await getPipeline(pipeline.slug))!.versions).toHaveLength(1);
+    expect((await getPipeline(pipeline.slug))!.proposals).toHaveLength(2);
+    expect(await prisma.popsProposalRevision.count({ where: { proposalId: proposal.id, action: "accepted" } })).toBe(0);
+
+    await approvePipelineProposal(pipeline.slug, { ...request, supersedes: { [older.id]: older.revision } });
+    expect((await getPipeline(pipeline.slug))!.proposals).toEqual([]);
+    expect(await prisma.popsProposal.findUnique({ where: { id: older.id } })).toMatchObject({
+      status: "superseded", supersededById: proposal.id,
+    });
+  });
+
+  it("prevents an unchanged legacy draft or a restoration of identical content from creating a version", async () => {
+    const pipeline = await triageFixture();
+    const proposal = await pendingTriageChange();
+    const current = (await getPipelineVersion(pipeline.slug))!.version;
+    await expect(preparePipelineProposal(pipeline.slug, {
+      proposalId: proposal.id, revision: proposal.revision, baseVersion: 1, instructions: current.instructions.replaceAll("\n", "\r\n"),
+    })).rejects.toThrow(/Nothing changed/);
+    expect((await getPipeline(pipeline.slug))!.proposals[0].revision).toBe(proposal.revision);
+    await expect(restorePipelineVersion(pipeline.slug, 1, 1, "Same contents")).rejects.toThrow(/Nothing changed/);
+  });
 
   it("researches a linked Obsidian note through the reader, MCP and owner POps controls", async () => {
     const vault = mkdtempSync(join(tmpdir(), "pops-research-"));

@@ -4,28 +4,33 @@ import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/errors";
 import { workMutation, workTransaction, type WorkActor, type WorkTx } from "@/lib/pops/lifecycle";
 import { ownerAuthor, type LibraryAuthor } from "@/lib/pops/library-author";
 import { proposalConsolidateSchema, proposalListSchema, proposalUpdateSchema, proposalWithdrawSchema } from "@/lib/pops/maintenance-schema";
-import { proposalSchema, type ProposalInput } from "@/lib/pops/validation";
+import { comparablePipelineText, prepareInstructionDraft, readInstructionDraft } from "@/lib/pops/pipeline-proposal-review";
+import { proposalSchema, type PipelineDraft, type ProposalInput } from "@/lib/pops/validation";
 
 const reusable = { taskId: null, runId: null } as const;
 const pipelineInfo = { select: { slug: true, name: true, deletedAt: true } } as const;
 
-export async function recordProposalRevision(tx: WorkTx, row: PopsProposal, action: string, reason: string, author: LibraryAuthor) {
+export async function recordProposalRevision(tx: WorkTx, row: PopsProposal, action: string, reason: string, author: LibraryAuthor, instructionDraft?: PipelineDraft) {
   const { title, body, rationale, kind, status, pipelineId, affectedPipelineIds, baseVersion, supersededById, reviewNote } = row;
   await tx.popsProposalRevision.create({ data: {
     proposalId: row.id, revision: row.revision, action, reason,
-    snapshot: { title, body, rationale, kind, status, pipelineId, affectedPipelineIds, baseVersion, supersededById, reviewNote },
+    snapshot: { title, body, rationale, kind, status, pipelineId, affectedPipelineIds, baseVersion, supersededById, reviewNote, ...(instructionDraft && { instructionDraft }) },
     ...author,
   } });
 }
 
-async function stateChange(tx: WorkTx, row: PopsProposal, data: Prisma.PopsProposalUpdateManyMutationInput, action: string, reason: string, author: LibraryAuthor) {
+async function stateChange(tx: WorkTx, row: PopsProposal, data: Prisma.PopsProposalUpdateManyMutationInput, action: string, reason: string, author: LibraryAuthor, instructionDraft?: PipelineDraft) {
   const changed = await tx.popsProposal.updateManyAndReturn({
     where: { id: row.id, revision: row.revision, status: "pending" },
     data: { ...data, revision: { increment: 1 } },
   });
   if (!changed.length) throw new PopsConflictError("The proposal changed. Read its current revision before retrying.");
-  await recordProposalRevision(tx, changed[0], action, reason, author);
+  await recordProposalRevision(tx, changed[0], action, reason, author, instructionDraft);
   return changed[0];
+}
+
+export function recordPipelineProposalDraft(tx: WorkTx, row: PopsProposal, draft: PipelineDraft) {
+  return stateChange(tx, row, {}, "prepared", `Prepared against pipeline v${draft.baseVersion}`, ownerAuthor, draft);
 }
 
 async function loadPending(tx: WorkTx, id: string, revision: number) {
@@ -79,6 +84,18 @@ export async function createProposal(input: ProposalInput, now = new Date(), aut
         if (existing.kind !== data.kind || existing.title !== data.title || existing.body !== data.body || existing.rationale !== data.rationale) {
           throw new PopsConflictError("This submission key has already been used.");
         }
+        if (existing.kind === "pipeline_change") {
+          const revision = await tx.popsProposalRevision.findUnique({
+            where: { proposalId_revision: { proposalId: existing.id, revision: 1 } },
+            select: { snapshot: true },
+          });
+          const saved = readInstructionDraft(revision?.snapshot);
+          const submitted = data.instructionDraft;
+          if (saved?.baseVersion !== submitted?.baseVersion || (saved && submitted &&
+              comparablePipelineText(saved.instructions) !== comparablePipelineText(submitted.instructions))) {
+            throw new PopsConflictError("This submission key has already been used.");
+          }
+        }
         return { proposal: existing, duplicate: true };
       }
     }
@@ -91,11 +108,23 @@ export async function createProposal(input: ProposalInput, now = new Date(), aut
     if (data.taskId && !await tx.popsTask.findUnique({ where: { id: data.taskId, deletedAt: null } })) throw new PopsNotFoundError("Task");
     if (data.pipelineSlugs && data.kind !== "shared_standard") throw new PopsConflictError("Multiple pipeline targets belong to a shared standard.");
     const affectedPipelineIds = data.kind === "shared_standard" ? await pipelineTargets(tx, data.pipelineSlugs ?? []) : [];
+    let instructionDraft: PipelineDraft | undefined;
+    if (data.instructionDraft) {
+      if (!pipeline || data.taskId) throw new PopsConflictError("Instruction drafts belong to reusable pipeline change proposals.");
+      if (pipeline.currentVersion !== data.instructionDraft.baseVersion) {
+        throw new PopsConflictError("The pipeline changed. Prepare the proposal against its current version.");
+      }
+      const current = await tx.popsPipelineVersion.findUniqueOrThrow({
+        where: { pipelineId_version: { pipelineId: pipeline.id, version: pipeline.currentVersion } },
+        select: { instructions: true },
+      });
+      instructionDraft = prepareInstructionDraft(current.instructions, data.instructionDraft.instructions, pipeline.currentVersion);
+    }
     const proposal = await tx.popsProposal.create({ data: {
       kind: data.kind, pipelineId: pipeline?.id, affectedPipelineIds, baseVersion: pipeline?.currentVersion, taskId: data.taskId,
       title: data.title, body: data.body, rationale: data.rationale, dedupeKey, createdAt: now,
     } });
-    await recordProposalRevision(tx, proposal, "created", data.rationale || "Submitted for review", author);
+    await recordProposalRevision(tx, proposal, "created", data.rationale || "Submitted for review", author, instructionDraft);
     if (data.supersedes.length && (data.kind === "pipeline_change" || data.kind === "playbook_change")) {
       await supersedePendingProposals(tx, data.supersedes, { id: pipeline?.id ?? "", kind: data.kind }, proposal.id, now, author, data.supersedesRevisions);
     }
@@ -112,9 +141,9 @@ export async function listProposals(status: "pending" | "accepted" | "rejected" 
   });
 }
 
-export async function listSupersededPipelineProposals(pipelineId: string) {
+export async function listReviewedPipelineProposals(pipelineId: string) {
   return getPopsDb().popsProposal.findMany({
-    where: { status: { in: ["superseded", "withdrawn"] }, OR: [{ pipelineId }, { affectedPipelineIds: { has: pipelineId } }] },
+    where: { status: { not: "pending" }, ...reusable, OR: [{ pipelineId }, { affectedPipelineIds: { has: pipelineId } }] },
     orderBy: { reviewedAt: "desc" }, take: 100,
     select: { id: true, title: true, supersededById: true, reviewNote: true, status: true },
   });
@@ -230,5 +259,10 @@ export async function markProposal(
 }
 
 export async function reviewProposal(id: string, status: "accepted" | "rejected", reason: string, now = new Date(), revision?: number) {
-  return workTransaction(async (tx) => markProposal(tx, id, status, reason.slice(0, 500), now, { revision }));
+  return workTransaction(async (tx) => {
+    if (status === "accepted" && await tx.popsProposal.findUnique({ where: { id, kind: "pipeline_change" }, select: { id: true } })) {
+      throw new PopsConflictError("Use Approve and apply from the pipeline review.");
+    }
+    return markProposal(tx, id, status, reason.slice(0, 500), now, { revision });
+  });
 }

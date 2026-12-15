@@ -2,12 +2,14 @@ import type { PopsActor, PopsPipeline, PopsPipelineVersion, PopsWorkspace } from
 import { getPopsDb } from "@/lib/pops/db";
 import { DEFAULT_PIPELINES, DEFAULT_PLAYBOOK } from "@/lib/pops/defaults";
 import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/errors";
+import { hashContent } from "@/lib/pops/hash";
 import { resolveModules } from "@/lib/pops/instruction-modules";
 import { ownerAuthor, type LibraryAuthor } from "@/lib/pops/library-author";
-import { workTransaction, type WorkTx } from "@/lib/pops/lifecycle";
+import { owner, workMutation, workTransaction, type WorkTx } from "@/lib/pops/lifecycle";
 import { moduleRefsSchema, type ModuleRefs } from "@/lib/pops/maintenance-schema";
-import { markProposal } from "@/lib/pops/proposals";
-export { createProposal, getProposal, listProposals, listSupersededPipelineProposals, reviewProposal, supersedePendingProposals } from "@/lib/pops/proposals";
+import { comparablePipelineText, getPipelineProposalPreview, prepareInstructionDraft } from "@/lib/pops/pipeline-proposal-review";
+import { markProposal, recordPipelineProposalDraft, supersedePendingProposals } from "@/lib/pops/proposals";
+export { createProposal, getProposal, listProposals, listReviewedPipelineProposals, reviewProposal, supersedePendingProposals } from "@/lib/pops/proposals";
 
 type WriteOptions = { tx?: WorkTx; author?: LibraryAuthor };
 
@@ -170,7 +172,7 @@ export async function createPipeline(
   if (!SLUG_PATTERN.test(slug)) throw new Error("Slug must be 3–60 lowercase letters, digits or hyphens.");
   if (!input.name.trim() || !input.instructions.trim()) throw new Error("Name and instructions are required.");
   return libraryWrite(options, async (tx) => {
-    const versionFields = await pipelineVersionFields(tx, input, {
+    const versionFields = await pipelineVersionFields(tx, { ...input, instructions: input.instructions.trim(), expectedEvidence: input.expectedEvidence.trim() }, {
       name: input.name, workspace: input.workspace, summary: input.summary, archived: false,
     }, options.author ?? ownerAuthor);
     const existing = await tx.popsPipeline.findUnique({ where: { slug } });
@@ -239,24 +241,32 @@ async function pipelineVersionFields(
   snapshot: PipelineSnapshot,
   author: LibraryAuthor,
 ) {
-  const instructions = input.instructions.trim();
-  if (!instructions || instructions.includes("\0") || input.expectedEvidence.includes("\0") || instructions.length > 32000 || input.expectedEvidence.length > 4000) {
+  const { instructions, expectedEvidence } = input;
+  if (!instructions.trim() || instructions.includes("\0") || expectedEvidence.includes("\0") || instructions.length > 32000 || expectedEvidence.length > 4000) {
     throw new PopsConflictError("Supply non-empty instructions of up to 32,000 characters and evidence guidance of up to 4,000.");
   }
   const moduleRefs = moduleRefsSchema.parse(input.modules ?? []);
   await resolveModules(tx, moduleRefs);
-  return { instructions, expectedEvidence: input.expectedEvidence.trim(), moduleRefs, snapshot, ...author };
+  return { instructions, expectedEvidence, moduleRefs, snapshot, ...author };
 }
 
 async function publishPipeline(
-  tx: WorkTx, pipeline: PopsPipeline, snapshot: PipelineSnapshot,
+  tx: WorkTx, pipeline: PopsPipeline, current: PopsPipelineVersion, snapshot: PipelineSnapshot,
   content: { instructions: string; expectedEvidence: string; modules?: ModuleRefs },
   reason: string, author: LibraryAuthor, now: Date,
 ) {
+  const previous = pipelineContent(current);
+  if (comparablePipelineText(content.instructions) === comparablePipelineText(previous.instructions) &&
+      comparablePipelineText(content.expectedEvidence) === comparablePipelineText(previous.expectedEvidence) &&
+      hashContent(content.modules ?? []) === hashContent(previous.modules) &&
+      hashContent(snapshot) === hashContent(snapshotFor(pipeline))) {
+    throw new PopsConflictError("Nothing changed.");
+  }
+  const fields = await pipelineVersionFields(tx, content, snapshot, author);
   const currentVersion = pipeline.currentVersion + 1;
   await tx.popsPipelineVersion.create({ data: {
     pipelineId: pipeline.id, version: currentVersion,
-    ...await pipelineVersionFields(tx, content, snapshot, author),
+    ...fields,
     changeNote: reason.trim().slice(0, 800) || "Edited", createdAt: now,
   } });
   const advanced = await tx.popsPipeline.updateMany({
@@ -287,8 +297,7 @@ export async function savePipelineVersion(
   input: {
     name?: string; summary?: string; workspace?: PopsWorkspace | null;
     instructions?: string; expectedEvidence?: string; modules?: ModuleRefs;
-    changeNote: string; proposalId?: string; baseVersion?: number;
-    includedProposalIds?: string[]; supersededProposalIds?: string[]; proposalRevisions?: Record<string, number>;
+    changeNote: string; baseVersion?: number;
   },
   author: PopsActor = "human",
   now = new Date(),
@@ -296,21 +305,6 @@ export async function savePipelineVersion(
 ) {
   return libraryWrite(options, async (tx) => {
     const { pipeline, current } = await headAndVersion(tx, slug, input.baseVersion);
-    const included = [...new Set([...(input.includedProposalIds ?? []), ...(input.proposalId ? [input.proposalId] : [])])];
-    const superseded = [...new Set(input.supersededProposalIds ?? [])];
-    if (included.some((id) => superseded.includes(id))) throw new Error("A proposal cannot be included and superseded.");
-    if (superseded.length && !included.length) throw new Error("Choose at least one included proposal before superseding others.");
-    if (included.length && (input.instructions?.trim() ?? current.instructions) === current.instructions) {
-      throw new Error("Edit the instructions to incorporate the selected proposals before saving.");
-    }
-    const resolvedIds = [...included, ...superseded];
-    if (resolvedIds.length) {
-      const pending = await tx.popsProposal.findMany({ where: { id: { in: resolvedIds }, pipelineId: pipeline.id, kind: "pipeline_change", status: "pending" } });
-      if (pending.length !== resolvedIds.length || pending.some((proposal) =>
-        input.proposalRevisions && input.proposalRevisions[proposal.id] !== proposal.revision)) {
-        throw new PopsConflictError("A selected proposal changed or targets a different pipeline. Reload before saving.");
-      }
-    }
     const snapshot = {
       ...snapshotFor(pipeline),
       name: input.name?.trim().slice(0, 120) || pipeline.name,
@@ -318,16 +312,55 @@ export async function savePipelineVersion(
       workspace: input.workspace === undefined ? pipeline.workspace : input.workspace,
     };
     const old = pipelineContent(current);
+    const instructions = input.instructions ?? old.instructions;
+    const evidence = input.expectedEvidence ?? old.expectedEvidence;
     const content = {
-      instructions: input.instructions ?? old.instructions,
-      expectedEvidence: input.expectedEvidence ?? old.expectedEvidence,
+      instructions: comparablePipelineText(instructions) === comparablePipelineText(old.instructions) ? old.instructions : instructions.trim(),
+      expectedEvidence: comparablePipelineText(evidence) === comparablePipelineText(old.expectedEvidence) ? old.expectedEvidence : evidence.trim(),
       modules: input.modules ?? old.modules,
     };
     const editor = options.author ?? (author === "human" ? ownerAuthor : { author });
-    const version = await publishPipeline(tx, pipeline, snapshot, content, input.changeNote, editor, now);
-    for (const id of included) await markProposal(tx, id, "accepted", `Included in pipeline v${version}`, now, { author: editor });
-    for (const id of superseded) await markProposal(tx, id, "superseded", `Superseded by pipeline v${version}`, now, { replacementId: included[0], author: editor });
-    return version;
+    return publishPipeline(tx, pipeline, current, snapshot, content, input.changeNote, editor, now);
+  });
+}
+
+type PipelineReview = { proposalId: string; revision: number; baseVersion: number };
+
+async function pendingPipelineProposal(tx: WorkTx, pipelineId: string, review: PipelineReview) {
+  const proposal = await tx.popsProposal.findUnique({
+    where: { id: review.proposalId, pipelineId, kind: "pipeline_change", taskId: null, runId: null },
+  });
+  if (!proposal || proposal.status !== "pending" || proposal.revision !== review.revision) {
+    throw new PopsConflictError("The proposal changed. Reload its review.");
+  }
+  return proposal;
+}
+
+export function preparePipelineProposal(slug: string, input: PipelineReview & { instructions: string }) {
+  return workTransaction(async (tx) => {
+    const { pipeline, current } = await headAndVersion(tx, slug, input.baseVersion);
+    const proposal = await pendingPipelineProposal(tx, pipeline.id, input);
+    const draft = prepareInstructionDraft(current.instructions, input.instructions, current.version);
+    return recordPipelineProposalDraft(tx, proposal, draft);
+  });
+}
+
+export function approvePipelineProposal(slug: string, input: PipelineReview & { previewHash: string; supersedes?: Record<string, number> }) {
+  const { proposalId, revision } = input;
+  const key = hashContent(["approve-pipeline-proposal", slug, proposalId, revision]);
+  return workMutation(owner, "approve-pipeline-proposal", key, { slug, ...input }, async (tx) => {
+    const { pipeline, current } = await headAndVersion(tx, slug, input.baseVersion);
+    const proposal = await pendingPipelineProposal(tx, pipeline.id, input);
+    const preview = await getPipelineProposalPreview(slug, current, proposal, tx);
+    if (!preview) throw new PopsConflictError("Prepare a revision against the current pipeline before approving.");
+    if (preview.hash !== input.previewHash) throw new PopsConflictError("The preview changed. Review the current revision.");
+    const now = new Date();
+    const version = await publishPipeline(tx, pipeline, current, snapshotFor(pipeline),
+      { ...pipelineContent(current), instructions: preview.instructions }, proposal.title, ownerAuthor, now);
+    await markProposal(tx, proposalId, "accepted", `Applied in pipeline v${version}`, now, { revision });
+    await supersedePendingProposals(tx, Object.keys(input.supersedes ?? {}), { id: pipeline.id, kind: "pipeline_change" },
+      proposalId, now, ownerAuthor, input.supersedes);
+    return { version };
   });
 }
 
@@ -339,7 +372,7 @@ export async function setPipelineArchived(
     const { pipeline, current } = await headAndVersion(tx, slug, input.baseVersion);
     if (pipeline.archived === archived) throw new PopsConflictError("This pipeline is already in that state.");
     if (archived) await preservePipelineReferences(tx, pipeline, input.replacement);
-    return publishPipeline(tx, pipeline, { ...snapshotFor(pipeline), archived }, pipelineContent(current),
+    return publishPipeline(tx, pipeline, current, { ...snapshotFor(pipeline), archived }, pipelineContent(current),
       input.reason ?? (archived ? "Retired" : "Restored"), options.author ?? ownerAuthor, new Date());
   });
 }
@@ -348,11 +381,11 @@ export async function restorePipelineVersion(
   slug: string, baseVersion: number, restoreVersion: number, reason: string, options: WriteOptions = {},
 ) {
   return libraryWrite(options, async (tx) => {
-    const { pipeline } = await headAndVersion(tx, slug, baseVersion);
+    const { pipeline, current } = await headAndVersion(tx, slug, baseVersion);
     const earlier = await tx.popsPipelineVersion.findUnique({ where: { pipelineId_version: { pipelineId: pipeline.id, version: restoreVersion } } });
     if (!earlier) throw new PopsNotFoundError("Pipeline version");
     const snapshot = { ...(earlier.snapshot as PipelineSnapshot | null ?? snapshotFor(pipeline)), archived: false };
-    return publishPipeline(tx, pipeline, snapshot, pipelineContent(earlier), `Restored v${restoreVersion}. ${reason}`, options.author ?? ownerAuthor, new Date());
+    return publishPipeline(tx, pipeline, current, snapshot, pipelineContent(earlier), `Restored v${restoreVersion}. ${reason}`, options.author ?? ownerAuthor, new Date());
   });
 }
 
