@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { groupPipelineSuggestions } from "@/lib/pops/proposal-groups";
-import { changedLines } from "@/components/pops/PipelineInstructionEditor";
+import { changedLines, instructionHunks } from "@/lib/pops/instruction-diff";
 import { proposalSchema } from "@/lib/pops/validation";
 
 const proposal = (id: string, slug: string, title: string) => ({
@@ -39,6 +39,14 @@ describe("proposal lifecycle review", () => {
       { kind: "added", text: "new" },
     ]);
     expect(changedLines("same", "same")).toEqual([]);
+  });
+
+  it("retains nearby instruction context and collapses distant unchanged lines", () => {
+    const before = "Hidden\r\nContext\r\n\r\nOld instruction\r\nFollow-up\r\n\r\nHidden again";
+    const after = before.replaceAll("\r\n", "\n").replace("Old instruction", "Revised instruction");
+    const [hunk] = instructionHunks(before, after);
+    expect(hunk.before.map(({ text }) => text)).toEqual(["Context", "", "Old instruction", "Follow-up", ""]);
+    expect(hunk.after.map(({ text }) => text)).toEqual(["Context", "", "Revised instruction", "Follow-up", ""]);
   });
 
   it("accepts explicit supersedes references but does not confuse task IDs with proposals", () => {

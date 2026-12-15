@@ -39,36 +39,30 @@ export default async function PipelinesPage({ searchParams }: { searchParams: Pr
       {reviewGroups.length ? (
         <section className="pops-attention" aria-labelledby="h-props">
           <h2 id="h-props">Suggested by agents</h2>
-          <p className="pops-small pops-muted">Related suggestions are grouped. You approve changes separately for each named pipeline.</p>
           <ul className="pops-list">
             {reviewGroups.map((group) => (
               <li key={group.key}>
-                <div className="pops-row">
-                  <strong>{group.title}</strong>
-                  <span className="pops-meta">{group.proposals.length} {group.proposals.length === 1 ? "suggestion" : "suggestions"} · {group.targets.length || 1} {group.targets.length === 1 ? "target" : "targets"}</span>
-                </div>
-                <div className="pops-sub">
-                  <strong>Proposed:</strong>{" "}
-                  {group.proposals.slice(0, 2).map((p) => p.title).join("; ")}
-                  {group.proposals.length > 2 ? `; +${group.proposals.length - 2} more` : ""}
-                </div>
-                <div className="pops-sub">
-                  {group.targets.length
-                    ? <>Changes to: {group.targets.map((t) => t.name + ` (${t.slug})`).join(", ")}</>
-                    : "Proposes creating a new pipeline"}
-                </div>
-                {group.targets.length === 1 ? (
-                  <Link href={`/pops/pipelines/${group.targets[0].slug}?edit=1`} className="pops-small">Review changes to {group.targets[0].name}</Link>
-                ) : null}
+                <strong>{group.title}</strong>
+                {group.targets.length === 1 && group.proposals[0].title !== group.title && (
+                  <p className="pops-small pops-muted">{group.proposals.map(({ title }) => title).join(", ")}</p>
+                )}
+                {group.targets.map((target) => {
+                  const first = group.proposals.find(({ pipeline }) => pipeline?.slug === target.slug);
+                  return (
+                    <div key={target.slug}>
+                      <Link href={`/pops/pipelines/${target.slug}?proposal=${first?.id}`} className="pops-small">Review changes to {target.name}</Link>
+                    </div>
+                  );
+                })}
                 <details className="pops-more">
                   <summary>See {group.proposals.length === 1 ? "proposal" : "individual suggestions"}</summary>
                   {group.proposals.map((p) => (
                     <div key={p.id} className="pops-proposal" style={{ marginTop: 8, marginBottom: 8 }}>
                       <strong>{p.title}</strong>
-                      <p className="pops-small">Target: {p.pipeline ? `${p.pipeline.name} (${p.pipeline.slug})` : "New pipeline"}</p>
+                      <p className="pops-small">{p.pipeline?.name ?? "New pipeline"}</p>
                       {p.rationale ? <p className="pops-small">{p.rationale.slice(0, 220)}{p.rationale.length > 220 ? "…" : ""}</p> : null}
                       <div className="pops-actions">
-                        <Link href={p.kind === "new_pipeline" ? `/pops/pipelines/new?proposal=${p.id}` : `/pops/pipelines/${p.pipeline?.slug}?proposal=${p.id}`}>Review target</Link>
+                        <Link href={p.kind === "new_pipeline" ? `/pops/pipelines/new?proposal=${p.id}` : `/pops/pipelines/${p.pipeline?.slug}?proposal=${p.id}`}>Review proposal</Link>
                         <Link href={`?history=${p.id}#proposal-history`}>Proposal history</Link>
                         <details><summary>Full proposal</summary><div className="pops-pre">{p.body}</div></details>
                       </div>
@@ -99,23 +93,24 @@ export default async function PipelinesPage({ searchParams }: { searchParams: Pr
         </details>)}
       </section>}
       {!!modules.length && <details className="pops-more"><summary>Shared instruction modules</summary>
-        <ul>{modules.map(({ slug, title, version }) => <li key={slug}>{title} · {slug}@{version}</li>)}</ul>
+        <ul>{modules.map(({ slug, title, version }) => <li key={slug}>{title}, {slug}@{version}</li>)}</ul>
       </details>}
       {!!retired.length && <details className="pops-more"><summary>Recently superseded and withdrawn proposals</summary>
-        <ul>{retired.map((proposal) => <li key={proposal.id}><Link href={`?history=${proposal.id}#proposal-history`}>{proposal.title}</Link> · {proposal.status} · {proposal.reviewNote}</li>)}</ul>
+        <ul>{retired.map((proposal) => <li key={proposal.id}><Link href={`?history=${proposal.id}#proposal-history`}>{proposal.title}</Link>, {proposal.status}. {proposal.reviewNote}</li>)}</ul>
       </details>}
 
       {audit && <details className="pops-more" id="proposal-history" open>
-        <summary>Proposal history · {audit.proposal.title}</summary>
+        <summary>History for {audit.proposal.title}</summary>
         <ol className="pops-history">
           {audit.proposal.revisions.map((revision) => {
-            const snapshot = revision.snapshot as { title?: string; body?: string; rationale?: string };
+            const snapshot = revision.snapshot as { title?: string; body?: string; rationale?: string; instructionDraft?: { instructions: string } };
             return <li key={revision.revision}><details>
-              <summary>v{revision.revision} · {revision.action} · {revision.actorLabel ?? revision.author ?? "Unknown author"}</summary>
+              <summary>Revision {revision.revision}, {revision.action} by {revision.actorLabel ?? revision.author ?? "unknown author"}</summary>
               <p>{revision.reason}</p>
               {snapshot.title && <strong>{snapshot.title}</strong>}
               {snapshot.body && <div className="pops-pre">{snapshot.body}</div>}
               {snapshot.rationale && <p>{snapshot.rationale}</p>}
+              {snapshot.instructionDraft && <pre className="pops-pre pops-description">{snapshot.instructionDraft.instructions}</pre>}
             </details></li>;
           })}
         </ol>
