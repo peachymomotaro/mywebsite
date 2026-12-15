@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createAgentCredential, revokeAgentCredential } from "@/lib/pops/agent-auth";
 import { isWorkspace } from "@/lib/pops/constants";
-import { createPipeline, deletePipeline, reviewProposal, restorePipelineVersion, savePipelineVersion, savePlaybookVersion, setPipelineArchived } from "@/lib/pops/library";
+import { approvePipelineProposal, createPipeline, deletePipeline, preparePipelineProposal, reviewProposal, restorePipelineVersion, savePipelineVersion, savePlaybookVersion, setPipelineArchived } from "@/lib/pops/library";
 import { moduleRefsSchema } from "@/lib/pops/maintenance-schema";
 import { requireOwner } from "@/lib/pops/session";
 import { formatZodError } from "@/lib/pops/validation";
@@ -54,23 +54,44 @@ export async function savePipelineAction(formData: FormData) {
       expectedEvidence: String(formData.get("expectedEvidence") ?? ""),
       modules: formModules(formData),
       changeNote: str(formData, "changeNote"),
-      proposalId: str(formData, "proposalId") || undefined,
-      baseVersion: str(formData, "baseVersion") ? Number(str(formData, "baseVersion")) : undefined,
-      proposalRevisions: Object.fromEntries([...formData.entries()]
-        .filter(([key]) => key.startsWith("proposalRevision:"))
-        .map(([key, value]) => [key.slice("proposalRevision:".length), Number(value)])),
-      includedProposalIds: [...formData.entries()]
-        .filter(([key, value]) => key.startsWith("proposalResolution:") && value === "include")
-        .map(([key]) => key.slice("proposalResolution:".length)),
-      supersededProposalIds: [...formData.entries()]
-        .filter(([key, value]) => key.startsWith("proposalResolution:") && value === "supersede")
-        .map(([key]) => key.slice("proposalResolution:".length)),
+      baseVersion: Number(str(formData, "baseVersion")),
     });
   } catch (error) {
     withError(`${path}?edit=1`, error);
   }
   refresh(path, "/pops/pipelines");
   redirect(path);
+}
+
+export async function preparePipelineProposalAction(slug: string, proposalId: string, revision: number, baseVersion: number, formData: FormData) {
+  await requireOwner();
+  const back = `/pops/pipelines/${encodeURIComponent(slug)}?proposal=${encodeURIComponent(proposalId)}`;
+  try {
+    await preparePipelineProposal(slug, { proposalId, revision, baseVersion, instructions: String(formData.get("instructions") ?? "") });
+  } catch (error) {
+    withError(back, error);
+  }
+  refresh(`/pops/pipelines/${slug}`);
+  redirect(back);
+}
+
+export async function approvePipelineProposalAction(
+  slug: string, proposalId: string, revision: number, baseVersion: number, previewHash: string, formData: FormData,
+) {
+  await requireOwner();
+  const path = `/pops/pipelines/${encodeURIComponent(slug)}`;
+  let version: number;
+  try {
+    const supersedes = Object.fromEntries(formData.getAll("supersedes").map((entry) => {
+      const [id, revision] = String(entry).split(":");
+      return [id, Number(revision)] as const;
+    }));
+    ({ version } = await approvePipelineProposal(slug, { proposalId, revision, baseVersion, previewHash, supersedes }));
+  } catch (error) {
+    withError(`${path}?proposal=${encodeURIComponent(proposalId)}`, error);
+  }
+  refresh(path, "/pops/pipelines");
+  redirect(`${path}?review=1&applied=${version}`);
 }
 
 export async function createPipelineAction(formData: FormData) {

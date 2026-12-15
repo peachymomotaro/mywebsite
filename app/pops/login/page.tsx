@@ -1,3 +1,5 @@
+import { PasskeyControl } from "@/components/pops/PasskeyControl";
+import { getPasswordConfig } from "@/lib/pops/auth";
 import { LoginForm } from "./LoginForm";
 import { safeNextPath } from "@/lib/pops/paths";
 
@@ -7,7 +9,8 @@ export default async function PopsLoginPage({ searchParams }: { searchParams: Pr
     <main className="pops-login">
       <h1>POps</h1>
       <p className="pops-muted">Private. Owner access only.</p>
-      <LoginForm next={safeNextPath(next)} />
+      <PasskeyControl next={safeNextPath(next)} />
+      {getPasswordConfig().kind !== "missing" && <details><summary>Use password instead</summary><LoginForm next={safeNextPath(next)} /></details>}
     </main>
   );
 }

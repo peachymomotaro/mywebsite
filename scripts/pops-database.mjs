@@ -4,13 +4,14 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { databaseConnectionOptions } from "../lib/reading-river/database-connection.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const legacy = join(root, "prisma/migrations");
 const dedicated = join(root, "prisma/pops-migrations");
 const historyTable = "_pops_schema_migrations";
 const copyTable = "_pops_copy_state";
-const additiveTables = ["PopsDraftQuestion", "PopsDraftReference", "PopsDraftResponse"];
+const additiveTables = ["PopsDraftQuestion", "PopsDraftReference", "PopsDraftResponse", "PopsPasskey", "PopsPasskeyChallenge"];
 const tableName = /^(?:Pops[A-Za-z0-9]+|RateLimitBucket)$/;
 const identifier = (name) => '"' + name.replaceAll('"', '""') + '"';
 const tablePath = (name) => 'public.' + identifier(name);
@@ -31,7 +32,8 @@ function directUrl(name) {
 }
 
 async function withClient(url, fn) {
-  const client = new pg.Client({ connectionString: url.href });
+  const { Client = pg.Client, ...options } = databaseConnectionOptions(url.href);
+  const client = new Client(options);
   await client.connect();
   try {
     return await fn(client);

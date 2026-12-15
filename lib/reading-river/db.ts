@@ -1,6 +1,6 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
-import { resolveDatabaseConnectionString } from "@/lib/reading-river/database-connection";
+import { databaseConnectionOptions } from "@/lib/reading-river/database-connection.mjs";
 
 const globalForPrisma = globalThis as {
   prisma?: PrismaClient;
@@ -13,9 +13,7 @@ function createPrismaClient() {
     throw new Error("DATABASE_URL must be set before creating PrismaClient.");
   }
 
-  const adapter = new PrismaPg({
-    connectionString: resolveDatabaseConnectionString(connectionString),
-  });
+  const adapter = new PrismaPg(databaseConnectionOptions(connectionString));
 
   return new PrismaClient({ adapter });
 }
