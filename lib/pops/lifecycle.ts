@@ -3,6 +3,7 @@ import { Prisma, type PopsTask } from "@prisma/client";
 import { getPopsDb } from "@/lib/pops/db";
 import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/errors";
 import { hashContent } from "@/lib/pops/hash";
+import { dbDay, dayString, datesInOrder, ownerDay } from "@/lib/pops/task-dates";
 import {
   answerSchema, consolidateSchema, createWorkSchema, editWorkSchema, evidenceSchema, idSchema, normalise,
   questionSchema, submitWorkSchema, taskFilterSchema, type WorkDeliverables, type WorkQuestion,
@@ -100,7 +101,7 @@ export async function insertWork(tx: WorkTx, raw: unknown, actor: WorkActor) {
   const task = await tx.popsTask.create({ data: {
     title: input.title, objectiveKey, description: input.description, completionCondition: input.completionCondition,
     workspace, projectId, parentId: parent?.id, evidence: input.evidence, createdBy: actor.kind === "owner" ? "human" : "agent",
-    summary: input.reason,
+    summary: input.reason, startDate: dbDay(input.startDate), dueDate: dbDay(input.dueDate),
     ...(input.initial.turn === "agent"
       ? { turn: "agent", nextAction: input.initial.nextAction }
       : { turn: "human", question: input.initial.question }),
@@ -123,6 +124,9 @@ export function editWork(id: string, raw: unknown, actor: WorkActor) {
     if (projectId && !project) throw new PopsNotFoundError("Project");
     const workspace = project?.workspace ?? task.workspace;
     const objectiveKey = task.turn ? await checkDuplicate(tx, input.title ?? task.title, { workspace, projectId }, id) : null;
+    const startDate = input.startDate === undefined ? dayString(task.startDate) : input.startDate;
+    const dueDate = input.dueDate === undefined ? dayString(task.dueDate) : input.dueDate;
+    if (!datesInOrder(startDate, dueDate)) throw new PopsConflictError("Start date must not be after the due date.");
     const autoPrUrl = input.autoPrUrl == null ? input.autoPrUrl : githubPullRequest(input.autoPrUrl).url;
     if (autoPrUrl) {
       const pull = githubPullRequest(autoPrUrl);
@@ -131,7 +135,7 @@ export function editWork(id: string, raw: unknown, actor: WorkActor) {
       }
     }
     await tx.popsTask.update({ where: { id }, data: {
-      ...input, autoPrUrl: projectId === task.projectId ? autoPrUrl : autoPrUrl ?? null,
+      ...input, startDate: dbDay(input.startDate), dueDate: dbDay(input.dueDate), autoPrUrl: projectId === task.projectId ? autoPrUrl : autoPrUrl ?? null,
       projectId, workspace, objectiveKey, revision: { increment: 1 }, leaseKey: null, leaseUntil: null, retryAfter: null, autoAttempts: 0,
     } });
     return { taskId: id, revision: revision + 1, action: "edited" };
@@ -263,7 +267,7 @@ export function consolidateWork(id: string, raw: unknown, actor: WorkActor) {
 const workListColumns = {
   id: true, title: true, workspace: true, projectId: true, parentId: true, turn: true, revision: true,
   nextAction: true, question: true, summary: true, evidence: true, autoPrUrl: true, leaseUntil: true,
-  status: true, deletedAt: true, suggestedNextAction: true,
+  status: true, deletedAt: true, suggestedNextAction: true, startDate: true, dueDate: true,
 } satisfies Prisma.PopsTaskSelect;
 
 export function workCard(task: Pick<PopsTask, keyof typeof workListColumns>) {
@@ -272,6 +276,7 @@ export function workCard(task: Pick<PopsTask, keyof typeof workListColumns>) {
   } = task;
   return {
     id, title, workspace, projectId, parentId, turn, revision, nextAction, question, summary, evidence, autoPrUrl,
+    startDate: dayString(task.startDate), dueDate: dayString(task.dueDate),
     claimed: !!task.leaseUntil && task.leaseUntil > new Date(),
   };
 }
@@ -284,7 +289,9 @@ export function publicWork(task: PopsTask) {
 export async function listWork(raw: unknown = {}) {
   const { turn, workspace, projectId, cursor } = taskFilterSchema.parse(raw);
   const tasks = await getPopsDb().popsTask.findMany({
-    where: { turn: turn === "legacy" ? null : turn ?? { not: null }, projectId, workspace, id: cursor ? { gt: cursor } : undefined },
+    where: { turn: turn === "legacy" ? null : turn ?? { not: null }, projectId, workspace, id: cursor ? { gt: cursor } : undefined,
+      ...(turn === "legacy" ? {} : { deletedAt: null, OR: [{ startDate: null }, { startDate: { lte: dbDay(ownerDay()) } }] }),
+    },
     orderBy: { id: "asc" }, take: 101, select: workListColumns,
   });
   return { tasks: tasks.slice(0, 100).map((task) => ({
@@ -320,7 +327,7 @@ export async function getWork(id: string) {
 export async function claimWork(id: string, revision: number, actor: WorkActor, now = new Date(), pipeline?: string) {
   return workTransaction(async (tx) => {
     const task = await readWorkForMutation(tx, id, revision);
-    if (task.turn !== "agent" || (task.leaseUntil && task.leaseUntil > now)) {
+    if (task.turn !== "agent" || (task.leaseUntil && task.leaseUntil > now) || (task.startDate && dayString(task.startDate)! > ownerDay(now))) {
       throw new PopsConflictError("This task is unavailable for a new execution.");
     }
     if (actor.kind === "worker" && (!task.autoPrUrl || (task.retryAfter && task.retryAfter > now) ||

@@ -40,6 +40,7 @@ export default async function WorkPage({ params }: { params: Promise<{ id: strin
       {task.turn === "human" ? "Your turn" : task.turn ? "Agent queue" : "Migration review"}
     </Link>{task.project && <> / <Link href={`/pops/projects/${task.project.id}`}>{task.project.name}</Link></>}</p>
     <h1>{task.title}</h1>
+    {(task.startDate || task.dueDate) && <p className="pops-meta">{[task.startDate && `Starts ${task.startDate}`, task.dueDate && `Due ${task.dueDate}`].filter(Boolean).join(", ")}</p>}
     {task.description && <p className="pops-description">{task.description}</p>}
     {task.completionCondition && <p><strong>Finished when</strong> {task.completionCondition}</p>}
     {task.turn === "human" && <Question task={task} fromDetail />}
@@ -111,6 +112,8 @@ export default async function WorkPage({ params }: { params: Promise<{ id: strin
         <label>Details <textarea name="description" defaultValue={task.description} maxLength={8000} /></label>
         <label>Finished when <input name="completionCondition" defaultValue={task.completionCondition ?? ""} maxLength={1000} /></label>
         <ProjectField projects={projects} value={task.projectId} />
+        <label>Start date (optional) <input name="startDate" type="date" defaultValue={task.startDate ?? ""} /></label>
+        <label>Due date (optional) <input name="dueDate" type="date" defaultValue={task.dueDate ?? ""} /></label>
         <label>Automatic merge check for a linked pull request
           <input name="autoPrUrl" type="url" defaultValue={task.autoPrUrl ?? ""} />
         </label>

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { getPopsDb } from "@/lib/pops/db";
+import { dbDay, ownerDay } from "@/lib/pops/task-dates";
 import { claimWork, githubPullRequest, releaseAutomaticWork, submitWork, type WorkActor } from "@/lib/pops/lifecycle";
 import { normalise, type WorkOutcome } from "@/lib/pops/lifecycle-schema";
 import { PopsConflictError, PopsNotFoundError } from "@/lib/pops/errors";
@@ -26,7 +27,8 @@ export async function runAutomaticWork(check = checkPullRequest, now = new Date(
   if (!(await db.popsPreferences.findUnique({ where: { id: 1 } }))?.autoGitHub) return { checked: 0, advanced: 0 };
   const candidates = await db.popsTask.findMany({
     where: {
-      turn: "agent", autoPrUrl: { not: null },
+      turn: "agent", autoPrUrl: { not: null }, deletedAt: null,
+      OR: [{ startDate: null }, { startDate: { lte: dbDay(ownerDay(now)) } }],
       AND: [
         { OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }] },
         { OR: [{ retryAfter: null }, { retryAfter: { lte: now } }] },

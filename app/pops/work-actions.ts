@@ -36,6 +36,7 @@ export async function workAction(command: WorkCommand, _state: WorkFormState, fo
           key: field(form, "key"), title: field(form, "title"), description: field(form, "description"),
           completionCondition: field(form, "completionCondition"), workspace: optional(form, "workspace"),
           projectId: optional(form, "projectId"), originTaskId: optional(form, "originTaskId"),
+          startDate: optional(form, "startDate"), dueDate: optional(form, "dueDate"),
           evidence: optional(form, "evidence") ? [{ title: "Supporting evidence", url: field(form, "evidence") }] : [],
           initial: question ? { turn: "human", question: { text: question } } : { turn: "agent", nextAction },
         }, owner);
@@ -65,6 +66,8 @@ export async function workAction(command: WorkCommand, _state: WorkFormState, fo
           title: field(form, "title"), description: field(form, "description"),
           completionCondition: optional(form, "completionCondition"), projectId: optional(form, "projectId") ?? null,
           autoPrUrl: optional(form, "autoPrUrl") ?? null,
+          ...(form.has("startDate") ? { startDate: optional(form, "startDate") ?? null } : {}),
+          ...(form.has("dueDate") ? { dueDate: optional(form, "dueDate") ?? null } : {}),
         }, owner);
         break;
       case "import": {

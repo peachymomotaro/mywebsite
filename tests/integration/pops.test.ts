@@ -54,9 +54,11 @@ import { deletePipelineAction, savePipelineAction } from "@/app/pops/actions";
 import { obsidianOwnerAction } from "@/app/pops/obsidian-actions";
 import { GET as exportResearch } from "@/app/pops/(app)/ideas/[id]/export/route";
 import { workAction } from "@/app/pops/work-actions";
-import { answerWork, createWork, editWork, getWork, listWork, owner, submitWork } from "@/lib/pops/lifecycle";
+import { answerWork, claimWork, createWork, editWork, getWork, listWork, owner, submitWork } from "@/lib/pops/lifecycle";
 import { addIdea, listIdeas, reclassifyWork, saveProject, updatePreferences } from "@/lib/pops/projects-ideas";
 import { runAutomaticWork } from "@/lib/pops/automatic-work";
+import { calendarTasks, upcomingTasks } from "@/lib/pops/calendar";
+import { addDays, ownerDay } from "@/lib/pops/task-dates";
 import { buildWorkPrompt } from "@/lib/pops/work-prompt";
 import * as proposalsRoute from "@/app/api/pops/v1/proposals/route";
 import * as legacyRoute from "@/app/api/pops/v1/tasks/route";
@@ -683,6 +685,7 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
       const { taskId } = made.structuredContent;
       expect((await call("pops_create_task", create)).structuredContent).toMatchObject({ taskId, duplicate: true });
       expect((await call("pops_get_task", { taskId })).structuredContent).toMatchObject({ turn: "agent", revision: 0, nextAction: "Read the PR." });
+      expect((await call("pops_list_upcoming_tasks", { days: 7 })).structuredContent).toMatchObject({ tasks: [] });
       const advance = { taskId, input: { key: "mcp-advance-1", revision: 0, outcome: { action: "continue", nextAction: "Check the deployment evidence." } } };
       expect((await call("pops_submit_task_outcome", advance)).structuredContent).toMatchObject({ revision: 1, action: "continue" });
       expect((await call("pops_submit_task_outcome", { ...advance, input: { ...advance.input, key: "mcp-stale-advance" } })).isError).toBe(true);
@@ -920,6 +923,28 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
   const newWork = (key: string, overrides = {}) => ({
     key, title: "Review the implementation", workspace: "work", completionCondition: "The verification output is available.",
     initial: { turn: "agent", nextAction: "Run the checks." }, ...overrides,
+  });
+
+  it("defers future tasks, exposes calendar dates, and removes completed work from reminders", async () => {
+    const today = ownerDay(), start = addDays(today, 10), due = addDays(today, 20);
+    const task = await createWork(newWork("calendar-create-test", { startDate: start, dueDate: due }), owner);
+    expect((await listWork({ turn: "agent" })).tasks).toHaveLength(0);
+    expect(await getWork(task.taskId)).toMatchObject({ startDate: start, dueDate: due });
+    expect((await calendarTasks(start, due)).map((row) => row.id)).toEqual([task.taskId]);
+    expect((await upcomingTasks(7)).tasks).toHaveLength(0);
+    expect((await upcomingTasks(10)).tasks[0]).toMatchObject({ id: task.taskId, actionable: false, overdue: false });
+    await expect(editWork(task.taskId, { key: "calendar-invalid", revision: 0, dueDate: today }, owner)).rejects.toThrow(/Start date/);
+    await expect(claimWork(task.taskId, 0, owner)).rejects.toThrow(/unavailable/);
+    cookieJar.value = await createPopsSession();
+    expect(await workAction({ action: "edit", id: task.taskId, key: "calendar-clear-start", revision: 0 }, {}, form({
+      title: "Review the implementation", description: "", completionCondition: "The verification output is available.",
+      startDate: "", dueDate: addDays(today, -1),
+    }))).toEqual({});
+    expect(await getWork(task.taskId)).toMatchObject({ startDate: null, dueDate: addDays(today, -1) });
+    expect((await listWork({ turn: "agent" })).tasks).toHaveLength(1);
+    expect((await upcomingTasks()).tasks[0]).toMatchObject({ id: task.taskId, actionable: true, overdue: true });
+    await submitWork(task.taskId, { key: "calendar-complete-test", revision: 1, outcome: { action: "delete", basis: "completed", reason: "Verified." } }, owner);
+    expect((await upcomingTasks()).tasks).toHaveLength(0);
   });
 
   it("validates one transition and retires legacy writers across transports", async () => {

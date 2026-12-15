@@ -39,3 +39,10 @@ version history, scopes, API reference) sit behind a quiet "+" disclosure.
 Metadata is written as plain language with commas ("Active, last touched 5
 days ago"), not `A · B · C`. No decorative arrows on links. Buttons say what
 they do ("Decide", "Copy prompt").
+
+## Task calendar
+
+Use the existing one-column layout, ink and red links. A monthly table uses
+hairlines to distinguish days; narrow screens show the same dated tasks as
+an agenda. Use plain date controls in the existing task form. No decorative
+panels, badges or new visual system.
