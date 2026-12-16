@@ -18,6 +18,9 @@ const QUICK_FIELDS = [
   ["worlds", "Fizz worlds / adopter / month", 10],
 ] as const;
 
+// Overrides the private config's starting values; everything else still comes from it.
+const STARTING_VALUES: Partial<Assumptions> = { paid: 100 };
+
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format;
 const pounds = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format;
 const GBP_PER_USD = 0.75;
@@ -170,7 +173,7 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
 export default function ScaleModel({ fields, answers, method }: PrivateReference) {
   const definitions = Object.values(fields).flat();
   const [defaults] = useState(() =>
-    Object.fromEntries(definitions.map(([key, , initial]) => [key, initial])) as Assumptions,
+    ({ ...Object.fromEntries(definitions.map(([key, , initial]) => [key, initial])), ...STARTING_VALUES }) as Assumptions,
   );
   const [values, setValues] = useState(defaults);
   const [details, setDetails] = useState(false);
@@ -314,15 +317,6 @@ export default function ScaleModel({ fields, answers, method }: PrivateReference
                       : byKey[key][6]} />
                 ))}
               </div>
-              <details className={styles.revenueDrawer}>
-                <summary>More revenue assumptions <small>{values.paid}% paying</small></summary>
-                <div className={styles.fields}>
-                  {(["paid", "extra", "fizzPrice"] as const).map((key) => (
-                    <NumberField key={key} id={`quick-${key}`} label={byKey[key][1]} field={byKey[key]}
-                      value={values[key]} onChange={(value) => set(key, value)} />
-                  ))}
-                </div>
-              </details>
               <a href="#details" className={styles.fineLink}>Fine-tune all assumptions</a>
             </section>
 
