@@ -1,4 +1,3 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { GetServerSideProps } from "next";
 import Head from "next/head";
@@ -7,6 +6,8 @@ import ThemeToggle from "../../components/ThemeToggle";
 import {
   estimate, MAX_CAPACITY, type AssumptionKey, type Assumptions, type Field, type PrivateReference,
 } from "../../lib/scale-model/model";
+import { scaleModelAccess, scaleModelChallenge, scaleModelPrivateHeaders } from "../../lib/scale-model/access";
+import { scaleModelDraftLinks } from "../../lib/scale-model/drafts";
 import styles from "../../styles/scale-model.module.css";
 
 const ROBOTS = "noindex, nofollow, noarchive";
@@ -31,39 +32,24 @@ const peak = (result: ReturnType<typeof estimate>) =>
 
 type Pair = [label: string, value: string];
 
-export const getServerSideProps: GetServerSideProps<PrivateReference> = async ({ req, res }) => {
-  res.setHeader("X-Robots-Tag", ROBOTS);
-  res.setHeader("Cache-Control", "private, no-store");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("X-Frame-Options", "DENY");
+type ScaleModelProps = PrivateReference & { drafts?: { slug: string; title: string }[] };
+
+export const getServerSideProps: GetServerSideProps<ScaleModelProps> = async ({ req, res }) => {
+  for (const [key, value] of Object.entries(scaleModelPrivateHeaders)) res.setHeader(key, value);
 
   if (process.env.NODE_ENV === "production") {
-    const configured = process.env.SCALE_MODEL_PRIVATE_CONFIG;
-    if (!configured) return { notFound: true };
-
-    let privateConfig: { credentialDigest: string; reference: PrivateReference };
-    try {
-      privateConfig = JSON.parse(configured) as typeof privateConfig;
-    } catch {
-      return { notFound: true };
-    }
-    if (!privateConfig?.reference || !/^[a-f0-9]{64}$/.test(privateConfig.credentialDigest)) {
-      return { notFound: true };
-    }
-
     // Authorize every request, including Next's route data endpoint, before returning props.
-    const credentials = /^Basic ([A-Za-z0-9+/]{1,128}={0,2})$/i.exec(req.headers.authorization ?? "")?.[1];
-    const digest = credentials && createHash("sha256").update(Buffer.from(credentials, "base64")).digest();
-    const expected = Buffer.from(privateConfig.credentialDigest, "hex");
+    const access = scaleModelAccess(req.headers.authorization);
+    if (access.status === 404) return { notFound: true };
     res.setHeader("Vary", "Authorization");
-    if (!digest || !timingSafeEqual(digest, expected)) {
+    if (access.status === 401) {
       res.statusCode = 401;
-      res.setHeader("WWW-Authenticate", 'Basic realm="Lucid Dot scale model", charset="UTF-8"');
+      res.setHeader("WWW-Authenticate", scaleModelChallenge);
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
       res.end("Sign in to open the Lucid Dot scale model.");
       return { notFound: true };
     }
-    return { props: privateConfig.reference };
+    return { props: { ...access.reference, drafts: scaleModelDraftLinks() } };
   }
 
   const localAddress = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
@@ -170,7 +156,7 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
   return <section className="card"><h2>{title}</h2>{children}</section>;
 }
 
-export default function ScaleModel({ fields, answers, method }: PrivateReference) {
+export default function ScaleModel({ fields, answers, method, drafts }: ScaleModelProps) {
   const definitions = Object.values(fields).flat();
   const [defaults] = useState(() =>
     ({ ...Object.fromEntries(definitions.map(([key, , initial]) => [key, initial])), ...STARTING_VALUES }) as Assumptions,
@@ -281,6 +267,13 @@ export default function ScaleModel({ fields, answers, method }: PrivateReference
           </nav>
           <ThemeToggle />
         </header>
+
+        {!!drafts?.length && <section className={styles.drafts} aria-labelledby="scale-model-drafts">
+          <h2 id="scale-model-drafts">Drafts for review</h2>
+          <ul>{drafts.map(draft => <li key={draft.slug}>
+            <a href={`/internal/scale-model/drafts/${draft.slug}`}>{draft.title}</a>
+          </li>)}</ul>
+        </section>}
 
         <section aria-labelledby="overview-title" hidden={details}>
           <div className={styles.heading}>
