@@ -296,13 +296,13 @@ export function mountMap(root) {
       ["thailand", 4, 17, "start"],
       ["brazil", 8, -4, "start"],
       ["paraguay", -7, -1, "end"],
-      ["argentina", 8, 4, "start"],
+      ["argentina", tiny ? -6 : 8, 4, tiny ? "end" : "start"],
       ["sa", 0, 17, "middle"],
       ["pretoria", 10, -7, "start"],
       ["jeddah", 0, 15, "middle"],
       ["manila", 8, 9, "start"],
       ["australia", 0, 16, "middle"],
-      ["nz", 0, 16, "middle", "New Zealand"],
+      ["nz", 13, 16, "end", "New Zealand"],
     ];
     for (const [key, dx, dy, anchor, name] of names) {
       if (

@@ -1,5 +1,4 @@
 import Head from "next/head";
-import Link from "next/link";
 import { useEffect, useRef } from "react";
 
 import { mountMap } from "../components/glp1-map/map";
@@ -19,9 +18,6 @@ export default function Glp1MapPage() {
           content="An interactive map of selected cross-border movements and seizures involving counterfeit or unauthorised GLP-1 products."
         />
       </Head>
-      <p>
-        <Link href="/projects">Projects</Link>
-      </p>
       <header className="project-page-header">
         <h1>Illicit GLP-1 movements</h1>
         <p className="lead">
