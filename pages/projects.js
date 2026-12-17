@@ -15,6 +15,15 @@ export default function Projects() {
         <h1>Projects</h1>
       </header>
 
+      <section id="glp-1-map">
+        <h2>Illicit GLP-1 movements</h2>
+        <p>
+          An interactive map of reported shipments and seizures involving
+          counterfeit or unauthorised GLP-1 products.
+        </p>
+        <p><Link href="/glp-1-map">Explore the map</Link></p>
+      </section>
+
       <section className="reading-river-project" id="reading-river">
         <div className="reading-river-project-copy">
           <div className="project-kicker">Personal tool</div>
