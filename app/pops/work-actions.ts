@@ -14,7 +14,7 @@ import { buildWorkPrompt } from "@/lib/pops/work-prompt";
 export type WorkFormState = { error?: string; prompt?: string };
 type WorkCommand =
   | { action: "create" }
-  | { action: "answer" | "redirect" | "delete" | "edit" | "run" | "import"; id: string; revision: number; key: string; fromDetail?: boolean }
+  | { action: "answer" | "redirect" | "delete" | "edit" | "move" | "run" | "import"; id: string; revision: number; key: string; fromDetail?: boolean }
   | { action: "project"; id?: string }
   | { action: "convert"; id: string; revision: number; key: string; target: "project" | "idea" }
   | { action: "idea" | "preferences" | "clearIdeas" }
@@ -63,10 +63,19 @@ export async function workAction(command: WorkCommand, _state: WorkFormState, fo
       case "edit":
         await editWork(command.id, { key: command.key, revision: command.revision,
           title: field(form, "title"), description: field(form, "description"),
-          completionCondition: optional(form, "completionCondition"), projectId: optional(form, "projectId") ?? null,
-          autoPrUrl: optional(form, "autoPrUrl") ?? null,
+          completionCondition: optional(form, "completionCondition"), autoPrUrl: optional(form, "autoPrUrl") ?? null,
         }, owner);
         break;
+      case "move": {
+        const destination = field(form, "destination");
+        const split = destination.indexOf(":");
+        const [kind, target] = [destination.slice(0, split), destination.slice(split + 1)];
+        if (split < 1 || !target || (kind !== "project" && kind !== "workspace")) return { error: "Choose where to move the task." };
+        await editWork(command.id, { key: command.key, revision: command.revision,
+          ...(kind === "project" ? { projectId: target } : { projectId: null, workspace: target }),
+        }, owner);
+        break;
+      }
       case "import": {
         const input: unknown = JSON.parse(field(form, "result").replace(/^```(?:json|pops-outcome)?\s*/i, "").replace(/\s*```$/, ""));
         const result = await submitWork(command.id, input, { kind: "agent", id: "owner-import" });

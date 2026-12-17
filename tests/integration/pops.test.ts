@@ -50,6 +50,7 @@ import { approvePipelineProposal, createPipeline, createProposal, deletePipeline
 import { getPipelineProposalPreview } from "@/lib/pops/pipeline-proposal-review";
 import PipelinePage from "@/app/pops/(app)/pipelines/[slug]/page";
 import PipelinesPage from "@/app/pops/(app)/pipelines/page";
+import TaskPage from "@/app/pops/(app)/tasks/[id]/page";
 import { deletePipelineAction, savePipelineAction } from "@/app/pops/actions";
 import { obsidianOwnerAction } from "@/app/pops/obsidian-actions";
 import { GET as exportResearch } from "@/app/pops/(app)/ideas/[id]/export/route";
@@ -1066,6 +1067,27 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
     expect(await (await quizMarksRoute.GET(api("/api/pops/v1/quiz/marks", { auth: quiz }), undefined)).json()).toMatchObject({
       marks: [{ paperId: "paper-one", mark: "close" }],
     });
+  });
+
+  it("moves a task between projects and workspaces from the task page", async () => {
+    cookieJar.value = await createPopsSession();
+    const learning = await saveProject({ name: "Philosophy", workspace: "learn", repositories: [] });
+    const task = await createWork(newWork("move-task-fixture", { workspace: "work" }), owner);
+    const page = renderToStaticMarkup(await TaskPage({ params: Promise.resolve({ id: task.taskId }) }));
+    expect(page).toContain("Move task");
+    expect(page).toContain(`value="project:${learning.id}"`);
+    expect(page).not.toContain("Redirect work");
+    expect(page).not.toContain("Reclassify task");
+    const move = (key: string, revision: number, destination: string) =>
+      workAction({ action: "move", id: task.taskId, key, revision }, {}, form({ destination }));
+    expect(await move("move-into-project", 0, `project:${learning.id}`)).toEqual({});
+    expect(await getWork(task.taskId)).toMatchObject({ projectId: learning.id, workspace: "learn", revision: 1 });
+    expect(await move("move-to-writing", 1, "workspace:writing")).toEqual({});
+    expect(await getWork(task.taskId)).toMatchObject({ projectId: null, workspace: "writing", revision: 2 });
+    expect(await move("move-nowhere", 2, "nowhere")).toEqual({ error: "Choose where to move the task." });
+    expect((await move("move-bad-workspace", 2, "workspace:moon")).error).toBeTruthy();
+    expect(await editWork(task.taskId, { key: "move-edit-keeps-project", revision: 2, title: "Renamed task" }, owner)).toMatchObject({ revision: 3 });
+    expect(await getWork(task.taskId)).toMatchObject({ projectId: null, workspace: "writing", title: "Renamed task" });
   });
 
   it("bounds automatic checks, rejects conflicting claims and asks after repeated no-progress outcomes", async () => {

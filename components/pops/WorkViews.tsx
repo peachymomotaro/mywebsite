@@ -28,6 +28,18 @@ export function ProjectField({ projects, value }: { projects: PopsProject[]; val
   </label>;
 }
 
+export function MoveField({ projects, projectId, workspace }: { projects: PopsProject[]; projectId: string | null; workspace: string }) {
+  return <label>Move to
+    <select name="destination" defaultValue={projectId ? `project:${projectId}` : `workspace:${workspace}`}>
+      {workspaces.map((key) => <optgroup key={key} label={workspaceName(key)}>
+        <option value={`workspace:${key}`}>{workspaceName(key)} · no project</option>
+        {projects.filter((project) => project.workspace === key).map((project) =>
+          <option value={`project:${project.id}`} key={project.id}>{project.name}</option>)}
+      </optgroup>)}
+    </select>
+  </label>;
+}
+
 export function NewTask({ projects, projectId, originTaskId }: { projects: PopsProject[]; projectId?: string; originTaskId?: string }) {
   return <details className="pops-more pops-work-add">
     <summary>{originTaskId ? "Add subtask" : "Add task"}</summary>
@@ -76,21 +88,28 @@ export function Question({ task, fromDetail }: { task: Task; fromDetail?: boolea
   </div>;
 }
 
+export function AdoptTask({ task, fromDetail }: { task: Task; fromDetail?: boolean }) {
+  return <details className="pops-more">
+    <summary>Adopt into the agent queue</summary>
+    <WorkForm action={workAction.bind(null, { id: task.id, revision: task.revision, fromDetail, key: randomUUID(), action: "redirect" })} label="Set next action">
+      <label>Finished when <input name="completionCondition" required maxLength={1000} /></label>
+      <label>Next action <input name="nextAction" required maxLength={600} /></label>
+    </WorkForm>
+  </details>;
+}
+
+export function DeleteTask({ task, fromDetail }: { task: Task; fromDetail?: boolean }) {
+  return <details className="pops-more">
+    <summary>Delete task</summary>
+    <p>This permanently removes the task and its history. Subtasks stay in POps.</p>
+    <WorkForm action={workAction.bind(null, { id: task.id, revision: task.revision, fromDetail, key: randomUUID(), action: "delete" })} label="Delete permanently" secondary />
+  </details>;
+}
+
 export function TaskControls({ task, fromDetail }: { task: Task; fromDetail?: boolean }) {
-  const args = { id: task.id, revision: task.revision, fromDetail };
   return <div className="pops-work-controls">
-    <details className="pops-more">
-      <summary>{task.turn ? "Redirect work" : "Adopt into the agent queue"}</summary>
-      <WorkForm action={workAction.bind(null, { ...args, key: randomUUID(), action: "redirect" })} label="Set next action">
-        {!task.turn && <label>Finished when <input name="completionCondition" required maxLength={1000} /></label>}
-        <label>Next action <input name="nextAction" required maxLength={600} /></label>
-      </WorkForm>
-    </details>
-    <details className="pops-more">
-      <summary>Delete task</summary>
-      <p>This permanently removes the task and its history. Subtasks stay in POps.</p>
-      <WorkForm action={workAction.bind(null, { ...args, key: randomUUID(), action: "delete" })} label="Delete permanently" secondary />
-    </details>
+    {!task.turn && <AdoptTask task={task} fromDetail={fromDetail} />}
+    <DeleteTask task={task} fromDetail={fromDetail} />
   </div>;
 }
 

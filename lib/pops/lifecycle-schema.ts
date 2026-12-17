@@ -44,7 +44,7 @@ export const createWorkSchema = z.strictObject({
 export const editWorkSchema = z.strictObject({
   key, revision, title: required(200).optional(), description: details.optional(),
   completionCondition: required(1000).optional(), projectId: idSchema.nullable().optional(),
-  evidence: evidenceSchema.optional(), autoPrUrl: httpUrl.nullable().optional(),
+  workspace: workspaceSchema.optional(), evidence: evidenceSchema.optional(), autoPrUrl: httpUrl.nullable().optional(),
 }).refine(({ key: _key, revision: _revision, ...values }) => Object.keys(values).length > 0, "Supply a task change.");
 
 export const taskOutcomeSchema = z.discriminatedUnion("action", [

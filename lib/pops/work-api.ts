@@ -51,7 +51,7 @@ export const workTools = {
   pops_list_pipelines: tool("tasks:read", "List versioned reusable pipelines.", empty, (p) => agentOps.listPipelines(p)),
   pops_get_playbook: tool("tasks:read", "Read the shared playbook and its revision history. Supply a version to read earlier guidance.", playbookGetSchema, (p, { version }) => agentOps.getPlaybook(p, version)),
   pops_create_task: tool("tasks:manage", "Create necessary work for an existing project or originating task. Include a concrete reason and check existing objectives first.", createWorkSchema, (p, input) => createWork(input, actor(p)), "nondestructive"),
-  pops_update_task: tool("tasks:manage", "Update task objective, description, project or evidence with the revision from pops_get_task. Use an outcome to change turns.", task.extend({ input: editWorkSchema }), (p, { taskId, input }) => editWork(taskId, input, actor(p)), "nondestructive"),
+  pops_update_task: tool("tasks:manage", "Update task objective, description, project, workspace or evidence with the revision from pops_get_task. A project sets the workspace; give a workspace with projectId null to move a task out of a project. Use an outcome to change turns.", task.extend({ input: editWorkSchema }), (p, { taskId, input }) => editWork(taskId, input, actor(p)), "nondestructive"),
   pops_claim_task: tool("tasks:manage", "Claim an agent-turn task for execution. Use the returned revision and lease key when submitting its outcome.", task.extend({
     revision: z.number().int().nonnegative(), pipeline: slugSchema.optional(),
   }), (p, { taskId, revision, pipeline }) => claimWork(taskId, revision, actor(p), new Date(), pipeline), "nondestructive"),
