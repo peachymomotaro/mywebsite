@@ -1105,6 +1105,8 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
     for (const label of ["First route", "Second route"]) {
       expect(page).toContain(`<button class="pops-secondary" type="submit">${label}</button>`);
     }
+    const projectsPage = renderToStaticMarkup(await ProjectsPage());
+    expect(projectsPage).toContain(`<a href="/pops/tasks/${task.taskId}">Review the implementation</a><span class="pops-meta"> · Your turn</span>`);
   });
 
   it("bounds automatic checks, rejects conflicting claims and asks after repeated no-progress outcomes", async () => {

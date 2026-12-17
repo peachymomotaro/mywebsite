@@ -36,9 +36,10 @@ export default async function WorkPage({ params }: { params: Promise<{ id: strin
     }),
   ].map((card) => [card.id, card])).values()];
   return <>
-    <p className="pops-meta"><Link href={task.turn === "human" ? "/pops" : task.turn ? "/pops/agent-queue" : "/pops/settings"}>
-      {task.turn === "human" ? "Your turn" : task.turn ? "Agent queue" : "Migration review"}
-    </Link>{task.project && <> / <Link href={`/pops/projects/${task.project.id}`}>{task.project.name}</Link></>}</p>
+    <p className="pops-meta"><Link href={task.turn ? `/pops/projects#${task.workspace}` : "/pops/settings"}>
+      {task.turn ? "Projects" : "Migration review"}
+    </Link>{task.project && <> / <Link href={`/pops/projects/${task.project.id}`}>{task.project.name}</Link></>}
+      {task.turn === "human" && <> · Your turn</>}</p>
     <h1>{task.title}</h1>
     {task.description && <p className="pops-description">{task.description}</p>}
     {task.completionCondition && <p><strong>Finished when</strong> {task.completionCondition}</p>}
