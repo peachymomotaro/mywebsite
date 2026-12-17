@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { workAction } from "@/app/pops/work-actions";
 import { CopyButton } from "@/components/pops/CopyButton";
 import { WorkForm } from "@/components/pops/WorkForm";
-import { Evidence, NewTask, ProjectField, Question, TaskControls, WorkspaceField } from "@/components/pops/WorkViews";
+import { AdoptTask, DeleteTask, Evidence, MoveField, NewTask, ProjectField, Question, WorkspaceField } from "@/components/pops/WorkViews";
 import { getPopsDb } from "@/lib/pops/db";
 import { listPipelines } from "@/lib/pops/library";
 import { getWork } from "@/lib/pops/lifecycle";
@@ -86,36 +86,44 @@ export default async function WorkPage({ params }: { params: Promise<{ id: strin
     {task.legacy && <details className="pops-more"><summary>Evidence from before migration</summary>
       <pre className="pops-legacy-evidence">{JSON.stringify(task.legacy, null, 2)}</pre>
     </details>}
-    <details className="pops-more"><summary>Reclassify task</summary>
-      <p>Keep the material you need in the new record. Conversion permanently removes the task and its associated records.</p>
-      <details className="pops-more"><summary>Convert to project</summary>
-        <WorkForm action={workAction.bind(null, { action: "convert", id, revision: task.revision, key: randomUUID(), target: "project" })} label="Convert to project">
-          <label>Project name <input name="name" required maxLength={120} defaultValue={task.title.slice(0, 120)} /></label>
-          <label>Description <textarea name="description" maxLength={1200} defaultValue={task.description.slice(0, 1200)} /></label>
-          <WorkspaceField value={task.workspace} />
-          <label>GitHub repositories <input name="repositories" placeholder="owner/repository" /></label>
-        </WorkForm>
-      </details>
-      <details className="pops-more"><summary>Convert to idea</summary>
-        <WorkForm action={workAction.bind(null, { action: "convert", id, revision: task.revision, key: randomUUID(), target: "idea" })} label="Convert to idea">
-          <label>Idea title <input name="title" required maxLength={200} defaultValue={task.title} /></label>
-          <label>Notes <textarea name="notes" maxLength={8000} defaultValue={task.description} /></label>
-          <ProjectField projects={projects} value={task.projectId} />
-        </WorkForm>
-      </details>
+    <details className="pops-more"><summary>Move task</summary>
+      <p>Put this task in another project or workspace, for example when an agent filed it in the wrong place.</p>
+      <WorkForm action={workAction.bind(null, { ...command, key: randomUUID(), action: "move" })} label="Move task">
+        <MoveField projects={projects} projectId={task.projectId} workspace={task.workspace} />
+      </WorkForm>
     </details>
-    <NewTask projects={[]} originTaskId={id} />
     <details className="pops-more"><summary>Edit task</summary>
       <WorkForm action={workAction.bind(null, { ...command, key: randomUUID(), action: "edit" })} label="Save task">
         <label>Objective <input name="title" required maxLength={200} defaultValue={task.title} /></label>
         <label>Details <textarea name="description" defaultValue={task.description} maxLength={8000} /></label>
         <label>Finished when <input name="completionCondition" defaultValue={task.completionCondition ?? ""} maxLength={1000} /></label>
-        <ProjectField projects={projects} value={task.projectId} />
         <label>Automatic merge check for a linked pull request
           <input name="autoPrUrl" type="url" defaultValue={task.autoPrUrl ?? ""} />
         </label>
       </WorkForm>
+      <NewTask projects={[]} originTaskId={id} />
+      <DeleteTask task={task} fromDetail />
     </details>
-    <TaskControls task={task} fromDetail />
+    {!task.turn && <>
+      <AdoptTask task={task} fromDetail />
+      <details className="pops-more"><summary>Reclassify task</summary>
+        <p>Keep the material you need in the new record. Conversion permanently removes the task and its associated records.</p>
+        <details className="pops-more"><summary>Convert to project</summary>
+          <WorkForm action={workAction.bind(null, { action: "convert", id, revision: task.revision, key: randomUUID(), target: "project" })} label="Convert to project">
+            <label>Project name <input name="name" required maxLength={120} defaultValue={task.title.slice(0, 120)} /></label>
+            <label>Description <textarea name="description" maxLength={1200} defaultValue={task.description.slice(0, 1200)} /></label>
+            <WorkspaceField value={task.workspace} />
+            <label>GitHub repositories <input name="repositories" placeholder="owner/repository" /></label>
+          </WorkForm>
+        </details>
+        <details className="pops-more"><summary>Convert to idea</summary>
+          <WorkForm action={workAction.bind(null, { action: "convert", id, revision: task.revision, key: randomUUID(), target: "idea" })} label="Convert to idea">
+            <label>Idea title <input name="title" required maxLength={200} defaultValue={task.title} /></label>
+            <label>Notes <textarea name="notes" maxLength={8000} defaultValue={task.description} /></label>
+            <ProjectField projects={projects} value={task.projectId} />
+          </WorkForm>
+        </details>
+      </details>
+    </>}
   </>;
 }

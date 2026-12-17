@@ -121,7 +121,7 @@ export function editWork(id: string, raw: unknown, actor: WorkActor) {
     const projectId = input.projectId === undefined ? task.projectId : input.projectId;
     const project = projectId ? await tx.popsProject.findUnique({ where: { id: projectId } }) : null;
     if (projectId && !project) throw new PopsNotFoundError("Project");
-    const workspace = project?.workspace ?? task.workspace;
+    const workspace = project?.workspace ?? input.workspace ?? task.workspace;
     const objectiveKey = task.turn ? await checkDuplicate(tx, input.title ?? task.title, { workspace, projectId }, id) : null;
     const autoPrUrl = input.autoPrUrl == null ? input.autoPrUrl : githubPullRequest(input.autoPrUrl).url;
     if (autoPrUrl) {
