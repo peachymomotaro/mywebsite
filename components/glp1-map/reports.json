@@ -1,0 +1,555 @@
+{
+  "places": {
+    "china": {
+      "name": "China",
+      "country": "China",
+      "xy": [
+        767.43,
+        156.92
+      ]
+    },
+    "usa": {
+      "name": "United States",
+      "country": "United States of America",
+      "xy": [
+        247.36,
+        148.35
+      ]
+    },
+    "cincinnati": {
+      "name": "Cincinnati",
+      "xy": [
+        285.93,
+        145.81
+      ]
+    },
+    "hongkong": {
+      "name": "Hong Kong",
+      "xy": [
+        805,
+        199.22
+      ]
+    },
+    "uk": {
+      "name": "United Kingdom",
+      "country": "United Kingdom",
+      "xy": [
+        492.84,
+        94.57
+      ],
+      "eu": [
+        68.06,
+        29.9
+      ]
+    },
+    "germany": {
+      "name": "Germany",
+      "country": "Germany",
+      "xy": [
+        524.76,
+        108.42
+      ],
+      "eu": [
+        138.75,
+        70.35
+      ]
+    },
+    "austria": {
+      "name": "Austria",
+      "country": "Austria",
+      "xy": [
+        534.26,
+        119.17
+      ],
+      "eu": [
+        158.12,
+        98.5
+      ]
+    },
+    "india": {
+      "name": "India",
+      "country": "India",
+      "xy": [
+        711.09,
+        197.69
+      ]
+    },
+    "korea": {
+      "name": "South Korea",
+      "country": "South Korea",
+      "xy": [
+        827.3,
+        155.65
+      ]
+    },
+    "sa": {
+      "name": "South Africa",
+      "country": "South Africa",
+      "xy": [
+        562.86,
+        364.93
+      ]
+    },
+    "pretoria": {
+      "name": "Pretoria",
+      "xy": [
+        574.7,
+        351.69
+      ]
+    },
+    "brazil": {
+      "name": "Brazil",
+      "country": "Brazil",
+      "xy": [
+        358.88,
+        311.17
+      ]
+    },
+    "ireland": {
+      "name": "Ireland",
+      "country": "Ireland",
+      "xy": [
+        480.73,
+        102.05
+      ],
+      "eu": [
+        41.36,
+        52.43
+      ]
+    },
+    "northampton": {
+      "name": "Northampton",
+      "xy": [
+        497.87,
+        104.95
+      ],
+      "eu": [
+        79.58,
+        60.72
+      ]
+    },
+    "thailand": {
+      "name": "Thailand",
+      "country": "Thailand",
+      "xy": [
+        773.34,
+        222.17
+      ]
+    },
+    "australia": {
+      "name": "Australia",
+      "country": "Australia",
+      "xy": [
+        855.31,
+        350.9
+      ]
+    },
+    "nz": {
+      "name": "New Zealand",
+      "country": "New Zealand",
+      "xy": [
+        931.27,
+        404.76
+      ]
+    },
+    "paraguay": {
+      "name": "Paraguay",
+      "country": "Paraguay",
+      "xy": [
+        344.38,
+        344.38
+      ]
+    },
+    "argentina": {
+      "name": "Argentina",
+      "country": "Argentina",
+      "xy": [
+        334.64,
+        380.85
+      ]
+    },
+    "japan": {
+      "name": "Japan",
+      "country": "Japan",
+      "xy": [
+        854.35,
+        155.33
+      ]
+    },
+    "jeddah": {
+      "name": "Jeddah",
+      "country": "Saudi Arabia",
+      "xy": [
+        604.87,
+        201.67
+      ]
+    },
+    "manila": {
+      "name": "Manila",
+      "country": "Philippines",
+      "xy": [
+        827.7,
+        223.76
+      ]
+    }
+  },
+  "entries": [
+    {
+      "id": "india-korea",
+      "type": "movement",
+      "title": "India → South Korea",
+      "date": "Reported September 2026",
+      "product": "Counterfeit Mounjaro",
+      "detail": "Korea Customs intercepted shipments sent from India. Tests found varying tirzepatide content and unidentified impurities in some samples. The trademark holder confirmed the tested products were counterfeit.",
+      "routes": [
+        [
+          "india",
+          "korea"
+        ]
+      ],
+      "sources": [
+        [
+          "Korea Customs Service · Korean",
+          "https://www.customs.go.kr/kcs/na/ntt/selectNttInfo.do?bbsId=1362&mi=2891&nttSn=10177225&nttSnUrl=0df77eb0497f40d8325deadcb45c3b05"
+        ]
+      ]
+    },
+    {
+      "id": "china-sa",
+      "type": "movement",
+      "title": "China → South Africa",
+      "date": "Reported December 2025",
+      "product": "Unauthorised semaglutide and tirzepatide",
+      "detail": "An industry representative told Business Day that seizures at South African ports pointed to shipments from China. The report gives no dates or quantities for individual consignments.",
+      "routes": [
+        [
+          "china",
+          "sa"
+        ]
+      ],
+      "sources": [
+        [
+          "Business Day",
+          "https://www.businessday.co.za/news/health/2025-12-02-big-read-regulators-seem-powerless-against-sas-booming-black-market-for-weight-loss-jabs/"
+        ]
+      ]
+    },
+    {
+      "id": "paraguay-brazil",
+      "type": "movement",
+      "title": "Paraguay → Brazil",
+      "date": "22 January 2026",
+      "product": "Unregistered tirzepatide",
+      "detail": "Brazilian authorities seized 212 ampoules of a tirzepatide product. Federal police said investigators traced the purchase to Paraguay and found that the product lacked registration for sale in Brazil. In a separate September case, federal police reported seizing tirzepatide at Pirassununga during an investigation into imports from Paraguay.",
+      "routes": [
+        [
+          "paraguay",
+          "brazil"
+        ]
+      ],
+      "sources": [
+        [
+          "Brazilian Federal Police · Portuguese",
+          "https://www.gov.br/pf/pt-br/assuntos/noticias/2026/01/ficco-go-e-pm-go-apreendem-carga-de-medicamentos-contrabandeados-do-paraguai/"
+        ],
+        [
+          "Brazilian Federal Police, September case (Portuguese)",
+          "https://www.gov.br/pf/pt-br/assuntos/noticias/2026/09/pf-prende-mulher-em-flagrante-por-contrabando-de-medicamentos-emagrecedores-em-pirassununga"
+        ]
+      ]
+    },
+    {
+      "id": "brazil-argentina",
+      "type": "movement",
+      "title": "Brazil → Argentina",
+      "date": "Reported 14 December 2026",
+      "product": "Tirzepatide ampoules",
+      "detail": "Local outlets reported that Argentine customs intercepted 1,200 ampoules labelled as tirzepatide in a vehicle entering from Brazil at Puerto Iguazú. The case was reported as attempted smuggling.",
+      "routes": [
+        [
+          "brazil",
+          "argentina"
+        ]
+      ],
+      "sources": [
+        [
+          "Misiones y Vos (Spanish)",
+          "https://misionesyvos.com/2026/12/14/secuestran-medicamentos-diabetes-obesidad-57-millones-puente-tancredo-neves/"
+        ],
+        [
+          "Contenidos Libres (Spanish)",
+          "https://www.contenidoslibres.com.ar/2026/12/un-control-aduanero-en-iguazu-detecto.html"
+        ]
+      ]
+    },
+    {
+      "id": "japan-korea",
+      "type": "movement",
+      "title": "Japan → South Korea",
+      "date": "Reported 17 September 2026",
+      "product": "Weight-loss medicines, including Mounjaro and Wegovy",
+      "detail": "SBS reported that entries from Japan accounted for 63% of customs enforcement cases involving travellers carrying weight-loss medicines. This figure covers traveller cases in the reported period.",
+      "routes": [
+        [
+          "japan",
+          "korea"
+        ]
+      ],
+      "sources": [
+        [
+          "SBS World News",
+          "https://news.sbs.co.kr/amp/news.amp?news_id=N1008759086"
+        ]
+      ]
+    },
+    {
+      "id": "jeddah-manila",
+      "type": "movement",
+      "title": "Jeddah → Manila",
+      "date": "20 July 2023",
+      "product": "Ozempic and Saxenda",
+      "detail": "Philippine customs seized 231 boxes of Ozempic and 20 boxes of Saxenda that arrived without the required authorisation. The decision identifies the inbound flight, which the 2023 schedule lists as Jeddah to Manila.",
+      "routes": [
+        [
+          "jeddah",
+          "manila"
+        ]
+      ],
+      "sources": [
+        [
+          "Philippine Bureau of Customs forfeiture decision (PDF)",
+          "https://customs.gov.ph/wp-content/uploads/2023/09/NAIA-SI-2023.pdf#page=8"
+        ],
+        [
+          "AeroRoutes 2023 flight schedule",
+          "https://www.aeroroutes.com/eng/230829-svsep23jedmnl"
+        ]
+      ]
+    },
+    {
+      "id": "china-cincinnati",
+      "type": "movement",
+      "title": "China → Cincinnati",
+      "date": "December 2025 to March 2026",
+      "product": "Unapproved peptides, including GLP-1 ingredients",
+      "detail": "U.S. Customs and Border Protection reported repeated seizures in Cincinnati tied to a shipper in China. The published totals cover multiple peptides and give no GLP-1-only count.",
+      "routes": [
+        [
+          "china",
+          "cincinnati"
+        ]
+      ],
+      "sources": [
+        [
+          "WLWT Cincinnati",
+          "https://www.wlwt.com/article/cincinnati-cbp-officers-scheme-smuggle-peptides/70910686"
+        ]
+      ]
+    },
+    {
+      "id": "china-usa",
+      "type": "movement",
+      "title": "China → United States",
+      "date": "Sentencing in July 2026",
+      "product": "Unapproved semaglutide and tirzepatide",
+      "detail": "U.S. prosecutors described a scheme to import misbranded drugs from China for sale to U.S. customers. The sellers offered semaglutide and tirzepatide without a prescription.",
+      "routes": [
+        [
+          "china",
+          "usa"
+        ]
+      ],
+      "sources": [
+        [
+          "U.S. Department of Justice",
+          "https://www.justice.gov/usao-wdmi/pr/2026_0723_Piper_Sentencing_PR"
+        ]
+      ]
+    },
+    {
+      "id": "hk-cincinnati",
+      "type": "movement",
+      "title": "Hong Kong → Cincinnati",
+      "date": "14 October 2024",
+      "product": "Semaglutide and tirzepatide vials",
+      "detail": "U.S. customs officers in Cincinnati seized a shipment from Hong Kong containing 20 vials reported as semaglutide and 150 reported as tirzepatide. It was addressed to a residence in Ohio.",
+      "routes": [
+        [
+          "hongkong",
+          "cincinnati"
+        ]
+      ],
+      "sources": [
+        [
+          "Hoodline Cincinnati",
+          "https://hoodline.com/2024/11/cincinnati-cbp-cracks-down-on-unauthorized-weight-loss-drugs-from-uk-and-hong-kong/"
+        ],
+        [
+          "U.S. Customs release via LegiStorm",
+          "https://www.legistorm.com/stormfeed/view_rss/5032637/organization/95563/title/cincinnati-cbp-discovers-more-unapproved-weight-loss-drugs.html"
+        ]
+      ]
+    },
+    {
+      "id": "uk-cincinnati",
+      "type": "movement",
+      "title": "United Kingdom → Cincinnati",
+      "date": "5 October 2024",
+      "product": "Mounjaro pens seized on import",
+      "detail": "U.S. customs officers seized a shipment of Mounjaro pens sent by a UK pharmacy to a residence in Ohio. The agency reported an import violation.",
+      "routes": [
+        [
+          "uk",
+          "cincinnati"
+        ]
+      ],
+      "sources": [
+        [
+          "Hoodline Cincinnati",
+          "https://hoodline.com/2024/11/cincinnati-cbp-cracks-down-on-unauthorized-weight-loss-drugs-from-uk-and-hong-kong/"
+        ],
+        [
+          "U.S. Customs release via LegiStorm",
+          "https://www.legistorm.com/stormfeed/view_rss/5032637/organization/95563/title/cincinnati-cbp-discovers-more-unapproved-weight-loss-drugs.html"
+        ]
+      ]
+    },
+    {
+      "id": "eu-uk",
+      "type": "movement",
+      "title": "Austria and Germany → United Kingdom",
+      "date": "Reported October 2023",
+      "product": "Falsified Ozempic pens",
+      "detail": "The UK medicines regulator traced falsified pens found at two UK wholesalers to suppliers in Austria and Germany. The regulator said all affected pens in this case were accounted for and none reached UK patients.",
+      "routes": [
+        [
+          "austria",
+          "uk"
+        ],
+        [
+          "germany",
+          "uk"
+        ]
+      ],
+      "sources": [
+        [
+          "UK medicines regulator (MHRA)",
+          "https://www.gov.uk/government/news/falsified-ozempic-semaglutide-pens-identified-at-two-wholesalers-in-the-uk"
+        ]
+      ]
+    },
+    {
+      "id": "pretoria",
+      "type": "incident",
+      "title": "Pretoria, South Africa",
+      "date": "May and December 2026",
+      "product": "Two enforcement actions",
+      "detail": "Inspectors reported unauthorised imports of ingredients at a compounding pharmacy in May. The court identified an overseas source without naming the country. In December authorities seized injections at a salon in a separate case.",
+      "point": "pretoria",
+      "sources": [
+        [
+          "SAHPRA inspection",
+          "https://www.sahpra.org.za/sahpra-and-the-sapc-crack-down-on-unlawful-manufacturing-of-unregistered-glp-1-medicines/"
+        ],
+        [
+          "Pretoria High Court judgment",
+          "https://semantis.ai/law-reports/judgment/63171/"
+        ],
+        [
+          "SAnews report on the salon raid",
+          "https://www.sanews.gov.za/node/86295"
+        ]
+      ]
+    },
+    {
+      "id": "ireland",
+      "type": "incident",
+      "title": "Ireland",
+      "date": "Reported June 2025",
+      "product": "Illicit weight-loss products",
+      "detail": "Irish customs identified 85 shipments of illicit weight-loss products in one operation. Among them were products labelled Ozempic, Wegovy and Mounjaro. The agency gave no dispatch country.",
+      "point": "ireland",
+      "sources": [
+        [
+          "Irish Revenue Customs Service",
+          "https://www.revenue.ie/en/corporate/press-office/press-releases/2025/pr-061225-weight-loss-products.aspx"
+        ]
+      ]
+    },
+    {
+      "id": "northampton",
+      "type": "incident",
+      "title": "Northampton, United Kingdom",
+      "date": "October 2025",
+      "product": "Unlicensed retatrutide and tirzepatide pens",
+      "detail": "The UK medicines regulator raided a production facility and seized more than 2,000 unlicensed pens awaiting dispatch. The release does not identify shipment destinations.",
+      "point": "northampton",
+      "sources": [
+        [
+          "UK medicines regulator (MHRA)",
+          "https://www.gov.uk/government/news/mhra-smashes-majorillicitweight-loss-medicine-production-facility-in-record-seizure"
+        ]
+      ]
+    },
+    {
+      "id": "thailand",
+      "type": "incident",
+      "title": "Thailand",
+      "date": "March 2026",
+      "product": "Semaglutide and tirzepatide",
+      "detail": "INTERPOL reported that more than 300 vials of semaglutide and tirzepatide were seized at an aesthetic clinic during Operation Pangea XVIII. The release does not name the shipment origin or the city.",
+      "point": "thailand",
+      "sources": [
+        [
+          "INTERPOL, Operation Pangea XVIII",
+          "https://www.interpol.int/en/News-and-Events/News/2026/Global-crackdown-on-illicit-pharmaceuticals-sees-USD-15.5-million-in-seizures"
+        ]
+      ]
+    },
+    {
+      "id": "australia",
+      "type": "incident",
+      "title": "Australia",
+      "date": "Reported April 2025",
+      "product": "Counterfeit Ozempic pens",
+      "detail": "Australia’s Therapeutic Goods Administration reported counterfeit Ozempic-labelled pens stopped at the border. The alert did not name a dispatch country or port.",
+      "point": "australia",
+      "sources": [
+        [
+          "Therapeutic Goods Administration",
+          "https://www.tga.gov.au/safety/safety-monitoring-and-information/safety-alerts/counterfeit-ozempic-injection-pens-detected"
+        ]
+      ]
+    },
+    {
+      "id": "nz",
+      "type": "incident",
+      "title": "New Zealand",
+      "date": "Reported May 2026",
+      "product": "Unapproved peptides, including products sold as retatrutide",
+      "detail": "Medsafe reported increasing imports and ongoing seizures of unapproved products and specifically flagged products marketed as retatrutide. The advisory does not give a dispatch country or a retatrutide-only seizure count.",
+      "point": "nz",
+      "sources": [
+        [
+          "Medsafe advisory",
+          "https://www.medsafe.govt.nz/safety/Alerts/Consumer-advisory-Unapproved-peptide-products-health-warning.asp"
+        ]
+      ]
+    },
+    {
+      "id": "hongkong-incident",
+      "type": "incident",
+      "title": "Hong Kong",
+      "date": "Reported 20 April 2026",
+      "product": "Unregistered products labelled as tirzepatide",
+      "detail": "Hong Kong’s Department of Health reported seizing six boxes of an unregistered anti-obesity medicine labelled as tirzepatide. It gave no dispatch country.",
+      "point": "hongkong",
+      "sources": [
+        [
+          "Hong Kong Department of Health",
+          "https://www.info.gov.hk/gia/general/202604/20/P2026042000725.htm"
+        ]
+      ]
+    }
+  ]
+}
