@@ -75,7 +75,7 @@ export function Question({ task, fromDetail }: { task: Task; fromDetail?: boolea
     <Evidence value={task.evidence} />
     {!!question.options.length && <div className="pops-work-buttons">
       {question.options.map((option, index) => (
-        <WorkForm key={option.label} label={option.label} secondary={index > 0}
+        <WorkForm key={option.label} label={option.label} secondary
           value={{ name: "option", value: String(index) }}
           action={workAction.bind(null, { ...context, key: randomUUID() })} />
       ))}

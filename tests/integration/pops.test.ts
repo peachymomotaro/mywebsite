@@ -51,6 +51,7 @@ import { getPipelineProposalPreview } from "@/lib/pops/pipeline-proposal-review"
 import PipelinePage from "@/app/pops/(app)/pipelines/[slug]/page";
 import PipelinesPage from "@/app/pops/(app)/pipelines/page";
 import TaskPage from "@/app/pops/(app)/tasks/[id]/page";
+import ProjectsPage from "@/app/pops/(app)/projects/page";
 import { deletePipelineAction, savePipelineAction } from "@/app/pops/actions";
 import { obsidianOwnerAction } from "@/app/pops/obsidian-actions";
 import { GET as exportResearch } from "@/app/pops/(app)/ideas/[id]/export/route";
@@ -1084,10 +1085,26 @@ describe.skipIf(!testUrl)("POps on isolated PostgreSQL", () => {
     expect(await getWork(task.taskId)).toMatchObject({ projectId: learning.id, workspace: "learn", revision: 1 });
     expect(await move("move-to-writing", 1, "workspace:writing")).toEqual({});
     expect(await getWork(task.taskId)).toMatchObject({ projectId: null, workspace: "writing", revision: 2 });
+    const projectsPage = renderToStaticMarkup(await ProjectsPage());
+    const writing = projectsPage.slice(projectsPage.indexOf('id="writing"'));
+    expect(writing).toContain("No project");
+    expect(writing).toContain(`href="/pops/tasks/${task.taskId}"`);
     expect(await move("move-nowhere", 2, "nowhere")).toEqual({ error: "Choose where to move the task." });
     expect((await move("move-bad-workspace", 2, "workspace:moon")).error).toBeTruthy();
     expect(await editWork(task.taskId, { key: "move-edit-keeps-project", revision: 2, title: "Renamed task" }, owner)).toMatchObject({ revision: 3 });
     expect(await getWork(task.taskId)).toMatchObject({ projectId: null, workspace: "writing", title: "Renamed task" });
+  });
+
+  it("styles every answer option the same, whatever its position", async () => {
+    cookieJar.value = await createPopsSession();
+    const task = await createWork(newWork("even-options-task", { initial: { turn: "human", question: { text: "Which route?", allowText: false, options: [
+      { label: "First route", consequence: { action: "continue", nextAction: "Take the first route." } },
+      { label: "Second route", consequence: { action: "continue", nextAction: "Take the second route." } },
+    ] } } }), owner);
+    const page = renderToStaticMarkup(await TaskPage({ params: Promise.resolve({ id: task.taskId }) }));
+    for (const label of ["First route", "Second route"]) {
+      expect(page).toContain(`<button class="pops-secondary" type="submit">${label}</button>`);
+    }
   });
 
   it("bounds automatic checks, rejects conflicting claims and asks after repeated no-progress outcomes", async () => {
