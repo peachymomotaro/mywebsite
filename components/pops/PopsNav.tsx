@@ -5,8 +5,6 @@ import { usePathname } from "next/navigation";
 import ThemeToggle from "@/components/ThemeToggle";
 
 const PRIMARY = [
-  { href: "/pops", label: "Your turn" },
-  { href: "/pops/agent-queue", label: "Agent queue" },
   { href: "/pops/projects", label: "Projects" },
   { href: "/pops/ideas", label: "Ideas" },
 ];

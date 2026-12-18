@@ -140,6 +140,6 @@ export async function workAction(command: WorkCommand, _state: WorkFormState, fo
     return { error: String(body.message ?? "The change could not be saved.") };
   }
   revalidatePath("/pops", "layout");
-  if (leave) redirect("/pops");
+  if (leave) redirect("/pops/projects");
   return {};
 }
